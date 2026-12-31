@@ -317,4 +317,8 @@ def leg_mesh(levels=4):
     for i in range(m):
         c.F.append((r0[i], r0[i + 1], r0[n - 2 - i], r0[n - 1 - i]))
     V, F, uv = sculpt(f, np.array(c.V), c.F, levels)
+    # the thigh hidden by the shorts is slimmed so it can never show through the cloth
+    k = np.clip((V[:, 2] - 1.50) / .28, 0, 1); k = k * k * (3 - 2 * k) * .16
+    ax = HIP + (KNEE - HIP) * ((HIP[2] - V[:, 2:3]) / (HIP[2] - KNEE[2]))
+    V[:, :2] += (ax[:, :2] - V[:, :2]) * k[:, None]
     return V, F, uv, f
