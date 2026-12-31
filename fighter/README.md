@@ -31,3 +31,7 @@ python export.py ../cache/geo ../cache/tex ../model
 python validate.py ../model/Fighter.blend ../model/Fighter.glb
 python render.py ../cache/geo ../cache/tex ../renders 64
 ```
+
+## Transformation animée
+
+Le dossier `transformation/` contient l'animation de la transformation, synchronisée sur la bande-son, et tout ce qu'il faut pour la refaire.
