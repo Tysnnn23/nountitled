@@ -7,7 +7,7 @@ import torso, limbs, head, wear, meshkit
 
 def parts():
     def hd():
-        V0, F, uv, V1, _ = head.head_mesh(2)
+        V0, F, uv, V1, _ = head.head_mesh(3)
         return dict(head=(V0, F, uv), head_snarl=(V1, F, uv), ear=head.ear_mesh(), eye=head.eye_mesh())
     def face():
         t, g = head.teeth_mesh()

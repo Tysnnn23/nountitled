@@ -11,27 +11,42 @@ EYE_Z = 4.648
 def head_field(snarl=0.0):
     f = Sculpt(mirror=True)
     j = snarl * .040
-    f.add(Ell((0, -.055, 4.80), (.272, .300, .285)), 0)
-    f.add(Ell((0, -.115, 4.675), (.248, .262, .235)), .06)
-    f.add(Cone((.156, -.03, 4.562 - j * .3), (.066, -.215, 4.458 - j), .064, .058), .07)          # jaw
-    f.add(Cone((0, -.250, 4.442 - j), (.045, -.238, 4.448 - j), .056, .054), .05)
-    f.add(Ell((0, -.262, 4.446 - j), (.080, .080, .062)), .05)                                    # chin
-    f.add(Ell((0, -.235, 4.52), (.150, .115, .085)), .06)                                        # muzzle
-    f.add(Ell((.150, -.215, 4.605), (.082, .090, .060)), .06)                                     # cheek bone
-    f.add(Cone((.03, -.338, 4.690), (.19, -.252, 4.768), .030, .028), .085)                      # brow ridge
-    f.add(Ell((.085, -.300, 4.85), (.10, .070, .07)), .07)                                       # forehead
-    f.cut(Ell((.116, -.385, EYE_Z), (.074, .056, .052)), .05)                                    # sockets
-    f.add(Cone((0, -.338, 4.700), (0, -.392, 4.578), .020, .023), .030)                          # nose bridge
-    f.add(Ell((0, -.398, 4.568), (.026, .026, .020)), .018)                                       # tip
-    f.add(Ell((.026, -.372, 4.562), (.017, .022, .015)), .012)                                    # wings
-    f.cut(Ell((.013, -.392, 4.548), (.007, .010, .006)), .005)
-    # frown creases between the brows, forehead furrows
-    for a, b, w in (((.015, -.388, 4.688), (.034, -.386, 4.752), .008),):
-        f.cut(Cone(a, b, w * .9, w * .4), .018)
+    f.add(Ell((0, -.055, 4.80), (.264, .302, .285)), 0)
+    f.add(Ell((0, -.112, 4.675), (.234, .260, .235)), .06)
+    f.add(Cone((.156, -.040, 4.560 - j * .3), (.066, -.222, 4.446 - j), .056, .054), .070)       # jaw line
+    f.add(Ell((0, -.262, 4.440 - j), (.076, .082, .060)), .060)                                   # chin
+    f.add(Ell((0, -.235, 4.52), (.145, .112, .085)), .06)                                        # muzzle
+    f.add(Ell((.142, -.212, 4.590), (.078, .084, .062)), .07)                                     # cheek
+    f.add(Cone((.0, -.330, 4.706), (.19, -.250, 4.764), .030, .028), .085)                      # brow plane
+    f.add(Ell((0, -.262, 4.825), (.185, .098, .125)), .08)                                       # forehead, one smooth dome
+    f.cut(Ell((.116, -.385, EYE_Z), (.074, .056, .050)), .045)                                   # sockets
+    f.cut(Ell((0, -.110, 4.318 - j), (.150, .170, .058)), .030)                                   # flat underside behind the chin
+    # nose : straight narrow bridge, small sharp upturned tip, flat underside
+    f.add(Cone((0, -.330, 4.694), (0, -.388, 4.588), .017, .018), .030)
+    f.add(Cone((0, -.384, 4.584), (0, -.409, 4.572), .0190, .0125), .016)
+    f.add(Ell((.0165, -.374, 4.566), (.0155, .024, .0135)), .016)
+    f.cut(Ell((0, -.400, 4.5290), (.075, .075, .0215)), .010)
+    # scowl: two folds rising from the inner corners, a pinch at the root of the nose
+    for a, b, w in (((.020, -.386, 4.682), (.070, -.392, 4.790), .0040),):
+        f.cut(Cone(a, b, w, w * .3), .018)
+    f.add(Ell((.042, -.352, 4.706), (.018, .016, .030), frame(A(.45, 0, 1), A(1, 0, 0))), .030)
+    # lower lid pad and the fold under it
+    t = np.linspace(-.9, .9, 7)
+    pad = np.stack([.118 + .056 * t, -.292 + .050 * (.5 + .5 * t) ** 1.6, 4.578 + .012 * t ** 2], 1)
+    f.add(Wire(pad, [.004, .008, .009, .009, .009, .008, .004]), .016)
     if snarl:
-        f.cut(Cone((.065, -.365, 4.565), (.165, -.315, 4.470), .014, .010), .035)                 # nasolabial fold
-        f.add(Ell((.13, -.275, 4.575), (.055, .055, .035)), .04)
-        f.cut(Cone((.02, -.405, 4.625), (.045, -.375, 4.640), .006, .004), .015)
+        f.add(Ell((.112, -.290, 4.588), (.050, .055, .032)), .035)                                 # cheek pushed up
+        q = mouth_ring(1); q = np.r_[q, q[:1]]; q = q[q[:, 0] > -.03]; c0 = A(0, 4.4775); q = c0 + (q - c0) * A(1.03, 1.12)
+        Y = raycast(f, np.stack([q[:, 0], 0 * q[:, 0] - .10, q[:, 1]], 1), np.tile([0, -1., 0], (len(q), 1)), .6)[0][:, 1]
+        k = np.argsort(np.arctan2(q[:, 1] - 4.4775, q[:, 0])); f.add(Wire(np.stack([q[k, 0], Y[k] + .0035, q[k, 1]], 1), .0078), .016)     # tensed lips, laid on the skin
+        f.cut(Wire([(.040, -.386, 4.578), (.082, -.366, 4.556), (.126, -.338, 4.516), (.146, -.312, 4.462)], [.004, .0075, .0075, .003]), .022)      # nasolabial fold
+        f.cut(Cone((.018, -.408, 4.628), (.044, -.380, 4.646), .0055, .003), .014)                 # wrinkled nose
+        f.cut(Cone((0, -.366, 4.396), (.050, -.350, 4.402), .008, .004), .022)                     # chin fold
+    else:
+        f.add(Ell((0, -.330, 4.522), (.070, .026, .012)), .022)                                   # upper lip
+        f.add(Ell((0, -.330, 4.484), (.060, .028, .0125)), .014)                                  # lower lip
+        f.cut(Ell((0, -.366, 4.457), (.058, .022, .0085)), .024)                                  # hollow under it
+        f.cut(Cone((.100, -.345, 4.474), (.116, -.325, 4.452), .0050, .0030), .018)               # corner tuck
     return f
 
 
@@ -47,28 +62,34 @@ def closed(pts, n):
     return np.stack([np.interp(u, a, C[:, i]) for i in range(2)], 1)
 
 
-# eye opening, character's left eye, going round from the inner corner over the top
-EYE = [(.050, 4.630), (.082, 4.652), (.120, 4.675), (.152, 4.692), (.168, 4.691), (.176, 4.664), (.171, 4.635), (.152, 4.609), (.120, 4.596), (.084, 4.601), (.060, 4.614)]
+# eye opening, character's left eye, going round from the inner corner over the top: flat slanted lid, full round below
+EYE = [(.050, 4.634), (.080, 4.650), (.112, 4.6675), (.146, 4.686), (.1665, 4.694), (.1765, 4.672), (.1765, 4.645), (.165, 4.618), (.143, 4.602), (.116, 4.597), (.088, 4.603), (.065, 4.617)]
+# outer edge of the dark contour: thin under the eye, drawn out to a point at the outer corner
+RIM = [(.033, 4.6355), (.056, 4.6435), (.084, 4.6560), (.116, 4.6733), (.150, 4.6930), (.1890, 4.7150), (.1862, 4.688), (.1845, 4.655), (.1750, 4.620), (.152, 4.5978), (.117, 4.5903), (.085, 4.5963), (.059, 4.6115), (.045, 4.6250)]
 EYE_S = (.100, .080)          # half size of the eyeball disc
-PUPIL = (.112, 4.650)
+PUPIL = (.110, 4.650)
 
 
 def eye_curve(n=200):
     return closed(EYE, n)
 
 
+def mouth_z(x):
+    """height of the closed lip line: level in the middle, dropping towards the corners."""
+    return 4.506 - .037 * np.minimum(np.abs(x) / .104, 1.12) ** 2.5
+
+
 def mouth_ring(snarl):
-    """18 opening points matched to the 6x3-cell block (7 top, 2 side, 7 bottom, 2 side), top-left first."""
-    x = np.linspace(-1, 1, 7)
-    if snarl:
-        up = np.stack([x * .112, 4.546 + .006 * np.sin(np.abs(x) * 3) - .010 * x ** 4], 1)
-        lo = np.stack([x * .098, 4.402 + .020 * np.abs(x) ** 2.5], 1)
-        side = [(.138, 4.505), (.130, 4.452)]
+    """22 opening points matched to the 8x3-cell block (9 top, 2 side, 9 bottom, 2 side), top-left first."""
+    x = np.linspace(-1, 1, 9)
+    if snarl:                                                                  # square bared-teeth mouth, corners dragged down and out
+        up = np.stack([x * .104, 4.534 - .003 * np.exp(-(x / .16) ** 2) - .010 * np.abs(x) ** 3], 1)
+        lo = np.stack([x * .092, 4.421 + .010 * np.abs(x) ** 3], 1)
+        side = [(.1190, 4.497), (.1165, 4.453)]
     else:
         g = .0016
-        zc = 4.507 - .034 * np.abs(x) ** 2.0
-        up = np.stack([x * .094, zc + g], 1); lo = np.stack([x * .094, zc - g], 1)
-        side = [(.1045, 4.4685), (.1035, 4.4665)]
+        up = np.stack([x * .088, mouth_z(x * .088) + g], 1); lo = np.stack([x * .088, mouth_z(x * .088) - g], 1)
+        side = [(.0965, float(mouth_z(.0965)) + .0008), (.0962, float(mouth_z(.0962)) - .0010)]
     return np.array(list(map(tuple, up)) + side + list(map(tuple, lo[::-1])) + [(-a, b) for a, b in side[::-1]])
 
 
@@ -171,7 +192,7 @@ def _head(levels, s):
     rings(bl, ec, (.36, .72, .97, 1.0), eye_in)
     br = block(-6, -1, 7, 11)
     rings(br, ec * A(-1, 1), (.36, .72, .97, 1.0), eye_in)
-    bm = block(-3, 3, 12, 15)
+    bm = block(-4, 4, 12, 15)
     rings(bm, closed(mouth_ring(1), 200), (.45, .80, .95, 1.0), [(.010, (1, 1), 0), (.030, (.96, 1.05 if s else 4), 0), (.045, (.80, 1.0), 0)], mouth_ring(s))
     for j in range(nv - 1):
         for i in range(nu):
@@ -241,17 +262,20 @@ def ear_mesh(levels=3):
     f.add(Ell((0, 0, .008), (.020, .046, .062)), 0)
     f.add(Ell((0, -.010, -.048), (.017, .024, .026)), .02)
     # helix rim
-    t = np.linspace(-2.2, 2.6, 15)
+    t = np.linspace(-2.2, 2.6, 34)
     pts = np.stack([0 * t + .020, .040 * np.sin(t + .3) + .002, .056 * np.cos(t + .3) + .010], 1)
-    for a, b in zip(pts[:-1], pts[1:]): f.add(Cone(a, b, .0092), .003)
+    f.add(Wire(pts, np.interp(t, [-2.2, -1.2, 1.6, 2.6], [.006, .0098, .0098, .0075])), .007)
     f.cut(Ell((.030, -.002, .010), (.026, .028, .040)), .006)
-    an = np.linspace(-.9, 1.5, 9); ap = np.stack([0 * an + .012, .020 * np.cos(an) - .002, .030 * np.sin(an) + .010], 1)
-    for a, b in zip(ap[:-1], ap[1:]): f.add(Cone(a, b, .0055), .005)              # antihelix
+    an = np.linspace(-.9, 1.5, 18); ap = np.stack([0 * an + .012, .020 * np.cos(an) - .002, .030 * np.sin(an) + .010], 1)
+    f.add(Wire(ap, .0062), .008)              # antihelix
     f.cut(Ell((.018, -.010, .000), (.012, .012, .016)), .006)                      # bowl
     f.add(Ell((.010, -.034, -.006), (.012, .012, .014)), .008)
     V, F = cube_sphere(4)
     V = V * A(.026, .055, .078)
     V, F, uv = sculpt(f, V, F, levels, 0)
+    Q = np.array(F); e = np.concatenate([Q[:, [k, (k + 1) % 4]] for k in range(4)]); e = np.concatenate([e, e[:, ::-1]]); cnt = np.bincount(e[:, 0], minlength=len(V))[:, None]
+    for _ in range(6):                                                     # iron out the folds left by the thin rim
+        m = np.stack([np.bincount(e[:, 0], V[e[:, 1], i], len(V)) for i in range(3)], 1) / cnt; V = V * .45 + m * .55
     R = frame(A(.16, .10, 1), A(1, -.85, 0))       # rows x(out), y, z
     ax = np.stack([R[0], np.cross(R[2], R[0]), R[2]])
     V = (V * 1.22) @ ax + A(.272, -.050, 4.618)
@@ -285,7 +309,7 @@ def teeth_mesh():
     B, FB = cube_sphere(3)
     B, FB, _ = subdivide(B, FB, None, 1)
     B = np.sign(B) * np.abs(norm(B)) ** .5       # squarer
-    for zc, hgt, up in ((4.506, .052, 1), (4.443, .050, -1)):
+    for zc, hgt, up in ((4.5095, .062, 1), (4.4485, .060, -1)):
         k = 1.0 if up > 0 else .80
         xs = np.array([.0155, .046, .074, .099, .120]) * k
         for i, x in enumerate(xs):
@@ -350,7 +374,7 @@ def hair_mass():
 MASS = hair_mass()
 
 
-def lock(root, tip, bulge, w, t, seed=0, n=28, top=30, bot=6):
+def lock(root, tip, bulge, w, t, seed=0, n=28, top=30, bot=6, start=None, gn=9):
     """one sculpted clump: keeled section, carved strand grooves converging on a sharp tip."""
     r = np.random.RandomState(seed)
     root, tip, bulge = A(*root), A(*tip), A(*bulge)
@@ -359,18 +383,20 @@ def lock(root, tip, bulge, w, t, seed=0, n=28, top=30, bot=6):
     s = np.linspace(0, 1, n)
     d = tip - root; L = np.linalg.norm(d); hk = A(0, -.25, 1); hk = hk - d * (hk @ d) / L ** 2                # the tip hooks upward
     C = C + hk * (L * .13 * (s ** 2.6 - s))[:, None] * np.clip(s * 4, 0, 1)[:, None]
+    ramp = np.ones(n) if start != "skin" else np.clip(s / .38, 0, 1) ** 1.2          # hairline locks leave the skin gradually
     for _ in range(3):                                                        # ride over the hair mass
         dd = MASS(C); g = MASS.grad(C)
-        C = C + g * np.maximum(.010 - .016 * np.clip(1 - s * 6, 0, 1) - dd, 0)[:, None]
+        C = C + g * np.maximum(.010 - .016 * np.clip(1 - s * 6, 0, 1) - dd, 0)[:, None] * ramp[:, None]
     C[1:-1] = C[1:-1] * .5 + (C[:-2] + C[2:]) * .25
     T = tangents(C); g = MASS.grad(C); N = norm(g - T * (g * T).sum(1, keepdims=True)); B = np.cross(T, N)
     W = w * np.interp(s, [0, .12, .30, .55, .78, .92, 1], [1.0, 1.05, 1.0, .74, .41, .17, .005])
     H = t * np.interp(s, [0, .12, .30, .55, .78, .92, 1], [.30, .62, .90, .90, .58, .26, .006])
+    if start: k = np.interp(s, [0, .10, .24, .40], [.22, .55, .88, 1.0] if start == "strand" else [.55, .80, .96, 1.0]); W = W * k; H = H * np.interp(s, [0, .12, .35], [.10, .55, 1.0])        # strands and side locks grow out of a point, never a blunt end
     a = np.r_[np.linspace(0, np.pi, top, endpoint=False), np.linspace(np.pi, 2 * np.pi, bot, endpoint=False)]
     m = top + bot
     x, y = np.cos(a), np.sin(a)
     # strand grooves : random centre, width, depth ; they wander a little along the clump
-    gn = 9; gc = np.linspace(-.82, .82, gn) + r.uniform(-.06, .06, gn); gw = r.uniform(.035, .070, gn); gd = r.uniform(.08, .30, gn); gp = r.rand(gn) * 6
+    gc = np.linspace(-.84, .84, gn) + r.uniform(-.06, .06, gn) * 9 / gn; gw = r.uniform(.035, .070, gn) * (9 / gn) ** .6; gd = r.uniform(.08, .30, gn); gp = r.rand(gn) * 6
     tw = (r.rand() - .5) * .6
     V = []
     for i in range(n):
@@ -392,19 +418,24 @@ def lock(root, tip, bulge, w, t, seed=0, n=28, top=30, bot=6):
     return V, F, np.concatenate([uv, np.full(((m // 2 - 1) * 8, 2), .5)])
 
 
-def clump(root, tip, bulge, w, t, seed=0, kids=2):
+def clump(root, tip, bulge, w, t, seed=0, kids=2, start=None):
     """a main lock with thinner locks peeling away from it, so tips fork like brushed hair."""
     r = np.random.RandomState(900 + seed)
     root, tip, bulge = A(*root), A(*tip), A(*bulge)
-    out = [lock(root, tip, bulge, w, t, seed)]
+    out = [lock(root, tip, bulge, w, t, seed, start=start)]
     d = norm(tip - root); L = np.linalg.norm(tip - root)
     nn = norm(root - A(0, -.03, 4.74)); sd = norm(np.cross(d, nn))
     for k in range(kids):
         q = (1 if k % 2 else -1) * (1 if seed % 2 else -1)
         off = sd * q * w * r.uniform(.42, .70)
         tp = root + (tip - root) * r.uniform(.70, .92) + sd * q * L * r.uniform(.07, .17) + nn * L * r.uniform(-.02, .07)
-        out.append(lock(root + off + d * L * r.uniform(.0, .10), tp, bulge * .95 + sd * q * L * .035 + nn * t * r.uniform(.15, .40), w * r.uniform(.38, .55), t * r.uniform(.50, .70), 5000 + seed * 7 + k, n=22, top=18, bot=4))
+        out.append(lock(root + off + d * L * r.uniform(.0, .10), tp, bulge * .95 + sd * q * L * .035 + nn * t * r.uniform(.15, .40), w * r.uniform(.38, .55), t * r.uniform(.50, .70), 5000 + seed * 7 + k, n=22, top=18, bot=4, start="strand"))
     return out
+
+
+def hair_line(deg):
+    """height of the hairline by angle from the front: widow's peak, high temples, sideburns."""
+    return np.interp(deg, [0, 8, 22, 36, 48, 60, 74, 84, 96, 112, 140, 180], [4.848, 4.868, 4.900, 4.890, 4.845, 4.765, 4.70, 4.665, 4.70, 4.655, 4.61, 4.60])
 
 
 def hair_mesh():
@@ -412,41 +443,33 @@ def hair_mesh():
     hf = head_field()
     skull = lambda lon, el, out=0: _skull(hf, lon, el, out)
     # ---- hand-placed silhouette clumps  (root, tip, bulge, width, thick)
-    K = [
-        # crown front, sweeping up and back from the widow's peak
-        ((-.050, -.326, 4.858), (-.005, -.060, 5.280), (-.045, -.085, .045), 0.102, 0.043),
-        ((.050, -.326, 4.858), (.200, .030, 5.280), (.000, -.095, .075), 0.106, 0.043),
-        ((-.128, -.300, 4.880), (-.222, -.110, 5.200), (-.035, -.075, .040), 0.095, 0.040),
-        ((.130, -.300, 4.880), (.345, .060, 5.145), (.020, -.085, .070), 0.099, 0.040),
-        ((.000, -.300, 4.905), (.090, .110, 5.215), (.0, -.060, .110), 0.092, 0.040),
-        ((-.190, -.250, 4.870), (-.368, -.03, 5.050), (-.050, -.050, .045), 0.087, 0.037),
-        ((.195, -.250, 4.870), (.392, .05, 5.040), (.040, -.060, .055), 0.087, 0.037),
-        # temples / sides
-        ((-.232, -.200, 4.815), (-.405, .00, 4.945), (-0.020, -.030, .030), 0.076, 0.033),
-        ((.236, -.200, 4.815), (.432, .02, 4.965), (0.018, -.030, .025), 0.076, 0.033),
-        ((-.250, -.165, 4.760), (-.402, .02, 4.830), (-0.018, -.020, .015), 0.069, 0.030),
-        ((.254, -.165, 4.760), (.424, .01, 4.818), (0.016, -.020, .012), 0.069, 0.030),
-        ((-.258, -.125, 4.722), (-.368, .02, 4.716), (-0.013, -.010, .010), 0.058, 0.026),
-        ((.262, -.125, 4.722), (.388, .02, 4.708), (0.013, -.010, .010), 0.058, 0.026),
-        ((-.262, -.140, 4.735), (-.268, -.100, 4.630), (-0.005, -.012, .0), 0.026, 0.018),   # sideburns
-        ((.262, -.140, 4.735), (.268, -.100, 4.630), (0.005, -.012, .0), 0.026, 0.018),
-        # middle of the hairline, closing the widow's peak
-        ((.004, -.334, 4.856), (.085, -.050, 5.235), (-.020, -.060, .050), .092, .036),
-        ((-.092, -.318, 4.884), (-.105, -.080, 5.225), (-.030, -.060, .050), .080, .034),
-        ((.092, -.318, 4.884), (.265, .000, 5.200), (.010, -.070, .060), .080, .034),
-        # behind the ears
-        ((-.215, .11, 4.68), (-.290, .235, 4.635), (-.020, .010, .0), .050, .035),
-        ((.215, .11, 4.68), (.295, .235, 4.630), (.020, .010, .0), .050, .035),
-    ]
-    for i, k in enumerate(K): parts += clump(*k, seed=i, kids=1 if k[3] > .04 else 0)
-    # fine combed strands riding over the joins between neighbouring clumps
-    r = np.random.RandomState(12)
-    Q = sorted([k for k in K[:13]], key=lambda k: np.arctan2(k[0][0], .10 + k[0][2] - 4.70))
-    for i, (p, q) in enumerate(zip(Q[:-1], Q[1:])):
-        for m in range(3):
-            u = (m + .5) / 3 + r.uniform(-.10, .10); g = r.uniform(.62, .92)
-            a, b, c = (np.array(p[e]) * (1 - u) + np.array(q[e]) * u for e in (0, 1, 2)); nn = norm(a - A(0, -.03, 4.74))
-            parts.append(lock(a + nn * .004, a + (b - a) * g + nn * .035, c * g + nn * .016, r.uniform(.026, .042), r.uniform(.014, .021), seed=700 + 5 * i + m, n=24, top=12, bot=4))
+    # (angle round the hairline, height above it, tip, half width): every tip is measured on the front and side views
+    fan = [
+        (-6, 0, (-.005, -.120, 5.278), .080), (10, 0, (.195, -.070, 5.266), .080), (-22, 0, (-.216, -.170, 5.192), .078), (27, 0, (.342, -.030, 5.138), .078), (-38, 0, (-.357, -.110, 5.046), .072), (43, 0, (.370, -.030, 5.012), .070),
+        (-53, 0, (-.388, -.050, 4.930), .062), (57, 0, (.424, .000, 4.955), .062), (-66, 0, (-.398, .000, 4.834), .055), (69, 0, (.413, .000, 4.808), .055), (-77, 0, (-.356, .010, 4.747), .046), (78, 0, (.377, .020, 4.706), .046),
+        (-14, .055, (-.115, -.020, 5.232), .078), (2, .050, (.095, .020, 5.262), .078), (18, .055, (.275, .040, 5.205), .078), (-31, .055, (-.298, -.040, 5.120), .074), (35, .055, (.372, .050, 5.078), .074), (-46, .055, (-.372, .000, 4.990), .066), (51, .055, (.402, .060, 4.975), .066)]
+    for i, (dg, up, tip, w) in enumerate(fan):
+        a = np.radians(dg); z = hair_line(abs(dg)) + .010 + up; side = min(1, abs(dg) / 70)
+        root = raycast(hf if not up else MASS, A(0, -.045, z)[None], A(np.sin(a), -np.cos(a), 0)[None], .7)[0][0]
+        out = norm(A(np.sin(a), -np.cos(a), .35))
+        parts.append(lock(root, tip, out * (.075 - .045 * side) + A(0, 0, .035 * (1 - side)), w, w * .36, seed=40 + i, n=34, top=44, bot=6, start="skin" if not up else None, gn=13))
+        if abs(dg) > 30 and not up:                                            # the sides fork, the centre stays one clean sweep
+            q = np.sign(dg); parts.append(lock(root + A(.012 * q, .02, .012), A(*tip) * .80 + root * .20 + A(.012 * q, -.045, -.050), out * .035, w * .52, w * .24, seed=80 + i, n=26, top=22, bot=4, start="strand"))
+    for i, k in enumerate((
+        ((-.262, -.140, 4.735), (-.268, -.100, 4.630), (-0.005, -.012, .0), 0.026, 0.018), ((.262, -.140, 4.735), (.268, -.100, 4.630), (0.005, -.012, .0), 0.026, 0.018),       # sideburns
+        ((-.215, .11, 4.68), (-.290, .235, 4.635), (-.020, .010, .0), .050, .035), ((.215, .11, 4.68), (.295, .235, 4.630), (.020, .010, .0), .050, .035))):                       # behind the ears
+        parts += clump(*k, seed=13 + i, kids=1 if k[3] > .04 else 0)
+    # ---- hairline: narrow locks rooted on the forehead itself, fanning up and back from the widow's peak
+    r = np.random.RandomState(31)
+    for row, (cnt, span, ww) in enumerate(((33, 80, .040), (30, 76, .046))):
+        for i in range(cnt):
+            dg = -span + 2 * span * (i + .5 * row + .1 * r.uniform(-1, 1)) / (cnt - 1); an = np.radians(dg)
+            z = hair_line(abs(dg)) + .002 + .022 * row
+            root = raycast(hf, A(0, -.045, z)[None], A(np.sin(an), -np.cos(an), 0)[None], .7)[0][0]
+            k = min(1, abs(dg) / 60)
+            d = norm(A(np.sin(an) * (.30 + .55 * k), .50 + .55 * k, 1.0 - .62 * k) + A(r.uniform(-.08, .08), 0, r.uniform(-.06, .06)))
+            L = (.150 - .03 * k) * r.uniform(.85, 1.2); nn = norm(root - A(0, -.04, 4.72))
+            parts.append(lock(root - nn * .006, root + d * L + nn * (.004 + .012 * k), nn * .012, ww * r.uniform(.85, 1.15), ww * .42, seed=1500 + 60 * row + i, n=26, top=16, bot=4, start="skin"))
     # ---- layered rows covering crown and back; tips read as a stepped fan like the sheet
     rows = [(74, 5, .28, .100, (0, .85, .55)), (56, 6, .31, .104, (0, .75, .65)), (38, 6, .31, .104, (0, .66, .72)), (20, 7, .29, .100, (0, .62, .70)), (5, 7, .25, .094, (0, .62, .55)), (-8, 7, .20, .084, (0, .66, .25)), (-19, 7, .165, .076, (0, .55, -.25)), (-29, 7, .13, .066, (0, .35, -.80)), (-37, 7, .10, .056, (0, .22, -1.0))]
     r = np.random.RandomState(4)
@@ -465,7 +488,7 @@ def hair_mesh():
     th = np.linspace(0, 2 * np.pi, nu, endpoint=False)
     tt = np.abs((th + np.pi) % (2 * np.pi) - np.pi)
     deg = np.degrees(tt)
-    zh = np.interp(deg, [0, 8, 22, 36, 48, 60, 74, 84, 96, 112, 140, 180], [4.848, 4.868, 4.900, 4.890, 4.845, 4.765, 4.70, 4.665, 4.70, 4.655, 4.61, 4.60])
+    zh = hair_line(deg) + .012 * (deg < 78)
     P0, _ = raycast(hf, np.stack([0 * th, 0 * th - .045, zh], 1), np.stack([np.sin(th), -np.cos(th), 0 * th], 1), .7)
     V = []
     c = A(0, -.045, 4.70)

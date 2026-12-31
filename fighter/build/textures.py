@@ -97,7 +97,9 @@ class Surf:
         s.res, s.mask = res, (np.abs(p[..., :3]).sum(-1) > 1e-6)
         s.corner = None
         s.P = p[..., :3][s.mask].astype(np.float32)
-        s.ao = b["AO"][..., 0][s.mask].astype(float) if "AO" in b else np.ones(len(s.P))
+        s.ao = np.ones(len(s.P))
+        if "AO" in b:                                                          # masked blur takes the sampling grain out
+            sg = res / 900; m = s.mask.astype(np.float32); s.ao = (ndi.gaussian_filter(b["AO"][..., 0].astype(np.float32) * m, sg) / np.maximum(ndi.gaussian_filter(m, sg), 1e-3))[s.mask].astype(float)
         yy, xx = np.nonzero(s.mask); s.u, s.v = (xx + .5) / res, (yy + .5) / res
 
     def img(s, a):
@@ -167,6 +169,7 @@ def t_torso(geo, out):
     c = mix(c, SRGB(188, 116, 80)[None], side * .42)
     c = mix(c, SRGB(138, 72, 48)[None], np.exp(-(gap / .0065) ** 2) * np.clip(.24 + .30 * nz + .35 * under, 0, .6) * k)
     ax = np.abs(P[:, 0])
+    c = mix(c, SRGB(166, 92, 64)[None], ss(4.20, 4.40, P[:, 2]) * ss(.20, -.02, P[:, 1]) * .72)                       # shadow the jaw throws on the neck
     d = np.hypot((ax - .555), (P[:, 2] - 3.625) * 1.25) + (P[:, 1] > 0) * 9
     c = mix(c, SRGB(196, 116, 88)[None], ss(.040, .032, d) * .85)
     c = mix(c, SRGB(176, 96, 74)[None], ss(.014, .009, d) * .8)
@@ -280,54 +283,84 @@ def in_poly(x, z, poly):
     return ins
 
 
-def t_head(geo, out):
-    for nm, sn in (("head", 0.),):
-        s = Surf(geo, nm, 4096, ("POSITION", "AO")); P = s.P
-        s.ao = np.maximum(s.ao, .60); s.corner = SRGB(38, 9, 13)              # mouth cavity and lid pockets
-        c, r, h = skin(s, P)
-        x, z, y = P[:, 0], P[:, 2], P[:, 1]; ax = np.abs(x); fr = y < -.12
-        # blush
-        for (bx, bz, w, a) in ((.150, 4.56, .055, .22), (0, 4.565, .035, .30)): c = mix(c, SRGB(226, 128, 104)[None], a * np.exp(-(((ax - bx) ** 2 + (z - bz) ** 2) / w ** 2)) * fr)
-        # thin black eye outline, no eyebrows
-        E = head.eye_curve(160); Ec = [tuple(q) for q in E]
-        de = dist_poly2d(ax, z, Ec + Ec[:1]); ins = in_poly(ax, z, Ec)
-        rim = ss(.0072, .0044, de) * fr
-        blk = np.maximum(rim, (ins & fr) * 1.)
-        halo = np.exp(-(de / .018) ** 2) * fr
-        c = mix(c, SRGB(150, 62, 52)[None], halo * .38)
-        c = mix(c, SRGB(26, 10, 14)[None], blk)
-        # frown lines
-        for pts, w in (([(.017, 4.682), (.026, 4.722), (.046, 4.760), (.078, 4.802)], .0030), ([(.008, 4.650), (.011, 4.680)], .0024)):
-            d = dist_poly2d(ax, z, [tuple(q) for q in spline(np.array([(a_, b_, 0.) for a_, b_ in pts]), 24)[:, :2]]); c = mix(c, SRGB(132, 62, 44)[None], ss(w, w * .3, d) * .60 * fr); h = h - 4 * ss(w * 2, 0, d) * fr
-        # nostrils, mouth line and corner tucks, chin tick
-        d = np.hypot((ax - .015) / 1.6, z - 4.552); c = mix(c, SRGB(124, 58, 44)[None], ss(.0050, .001, d) * (y < -.36) * .85)
-        up = 4.507 - .034 * np.minimum(ax / .094, 1.1) ** 2; ml = np.where(ax < .108, np.abs(z - up), np.hypot(ax - .108, z - 4.4665))
-        near = np.exp(-((z - up) / .020) ** 2) * ss(.11, .06, ax) * fr
-        c = mix(c, SRGB(206, 122, 98)[None], near * .55)
-        c = mix(c, SRGB(74, 24, 24)[None], ss(.0052, .0018, ml * (1 + .8 * ss(.085, .110, ax))) * fr * (y < -.15))
-        d = np.abs(z - 4.462 + 1.5 * x ** 2); c = mix(c, SRGB(176, 100, 74)[None], ss(.004, .001, d) * ss(.035, .02, ax) * .7 * fr)
-        # small stitched scar under the left eye
-        d = dist_poly2d(x, z, [(.108, 4.577), (.150, 4.570), (.182, 4.580)])
-        for q in ((.125, 4.574), (.150, 4.570), (.170, 4.576)): d = np.minimum(d, dist_poly2d(x, z, [(q[0] - .004, q[1] + .010), (q[0] + .003, q[1] - .010)]))
-        c = mix(c, SRGB(96, 40, 34)[None], ss(.0026, .0010, d) * fr); h = h - 3 * ss(.004, 0, d) * fr
-        d = dist_poly2d(-x, z, [(.120, 4.573), (.150, 4.568)]); c = mix(c, SRGB(140, 70, 54)[None], ss(.0022, .0008, d) * .7 * fr)
-        s.write(out, "head", c, np.where(blk > .5, .42, r), h, .5)
+def stroke(x, z, pts, w, soft=.45, n=260):
+    """brush stroke through pts (x, z): w = half width at evenly spaced stops; returns coverage and the raw distance."""
+    from scipy.spatial import cKDTree
+    q = spline(np.array([(a, b, 0.) for a, b in pts], float), n)[:, :2]
+    d, k = cKDTree(q).query(np.stack([x, z], 1), workers=2, distance_upper_bound=.08)
+    d = np.where(np.isfinite(d), d, 1.); wk = np.interp(np.minimum(k, n - 1) / (n - 1), np.linspace(0, 1, len(w)), w)
+    return ss(wk, wk * (1 - soft) - 2e-4, d), d
+
+
+def t_head(geo, out, base=False):
+    """base: the face before the transformation, thin eye outline and relaxed brow (used by the animation)."""
+    s = Surf(geo, "head", 4096, ("POSITION", "AO")); P = s.P
+    s.ao = np.maximum(s.ao, .60); s.corner = SRGB(38, 9, 13)              # mouth cavity and lid pockets
+    c, r, h = skin(s, P)
+    x, z, y = P[:, 0], P[:, 2], P[:, 1]; ax = np.abs(x); fr = (y < -.12) * 1.
+    N = mesh_normals(geo, "head", P); mz = head.mouth_z(ax)
+    tint = lambda col, a: mix(c, SRGB(*col)[None], np.clip(a, 0, 1) * fr)
+    blob = lambda bx, bz, wx, wz: np.exp(-((ax - bx) / wx) ** 2 - ((z - bz) / wz) ** 2)
+    # painted form shading: light on the planes that face up, warm shadow on the flanks and under every volume
+    c = tint((255, 226, 192), np.clip(N[:, 2] * 1.2, 0, 1) * .30 + blob(.0, 4.83, .13, .06) * .28)
+    c = tint((210, 142, 104), ss(.135, .245, ax) * .42)
+    c = tint((186, 108, 76), np.clip(-N[:, 2] * 1.35 - .10, 0, 1) * .62 * (1 - blob(.105, 4.468, .030, .022)) * (1 - blob(0, 4.548, .045, .025)))
+    c = mix(c, SRGB(150, 78, 54)[None], ss(4.425, 4.375, z) * ss(-.31, -.24, y) * .75)                      # under the jaw
+    c = tint((226, 128, 104), blob(.150, 4.555, .055, .040) * .30 + blob(0, 4.568, .024, .022) * .32)                          # blush
+    # nose: lit bridge, shaded sides, dark underside
+    nb = ss(4.545, 4.575, z) * ss(4.70, 4.63, z)
+    c = tint((196, 118, 84), np.exp(-((ax - .026) / .010) ** 2) * nb * .50); c = tint((255, 232, 204), np.exp(-(ax / .0085) ** 2) * nb * .55)
+    un = ss(4.564, 4.552, z) * ss(-.350, -.372, y) * ss(.040, .030, ax)
+    c = tint((168, 90, 66), un * .72); c = tint((92, 38, 32), blob(.0135, 4.5490, .0070, .0040) * un * .95)
+    c = tint((206, 132, 100), blob(0, 4.535, .022, .010) * .35)
+    # eye: warm hollow, dark contour drawn out to a point at the outer corner
+    R = smooth_poly(head.RIM, sharp=(0, 5)); E = [tuple(q) for q in head.eye_curve(160)]
+    de = dist_poly2d(ax, z, R + R[:1]); ins = in_poly(ax, z, R) | in_poly(ax, z, E)
+    c = tint((168, 88, 66), np.exp(-(de / .020) ** 2) * .46); c = tint((150, 76, 58), blob(.040, 4.662, .024, .020) * .42)
+    blk = np.maximum(ss(.0014, 0, de), ins * 1.) * fr
+    if base: blk = np.maximum(ss(.0052, .0034, dist_poly2d(ax, z, E + E[:1])), in_poly(ax, z, E) * 1.) * fr
+    # lower lid: bright pad and the fold under it
+    t = np.linspace(-.9, .9, 9); px, pz = .118 + .056 * t, 4.578 + .012 * t ** 2
+    a, _ = stroke(ax, z, list(zip(px, pz + .003)), [0, .006, .007, .006, 0], .9); c = tint((255, 222, 200), a * .55)
+    a, d = stroke(ax, z, list(zip(px[2:], pz[2:] - .0105)), [0, .0022, .0026, .0018, 0]); c = tint((166, 86, 66), a * .75 + np.exp(-(d / .010) ** 2) * .22)
+    # scowl folds
+    for pts, w, k in (([(.019, 4.680), (.030, 4.716), (.047, 4.752), (.071, 4.790)], [.0012, .0030, .0030, .0020, .0002], 1.), 
+                      ([(.088, 4.752), (.104, 4.772), (.126, 4.784)], [.0001, .0014, .0001], .45)):
+        a, d = stroke(ax, z, pts, w); c = tint((190, 112, 80), np.exp(-(d / .013) ** 2) * .34 * k); c = tint((124, 58, 42), a * .72 * k); h = h - 3 * a * k * fr
+    c = mix(c, SRGB(42, 14, 18)[None], blk)
+    # lips: soft upper shadow, dark tapering line, warm lower lip with its own light, shadow under it
+    c = tint((198, 116, 88), np.exp(-((z - mz - .009) / .010) ** 2) * ss(.105, .06, ax) * .38)
+    lo = ss(mz, mz - .005, z) * ss(mz - .033 + .14 * ax, mz - .020 + .10 * ax, z) * ss(.088, .060, ax)
+    c = tint((224, 138, 114), lo * .75); c = tint((255, 206, 184), blob(0, 4.484, .036, .0055) * .55)
+    c = tint((176, 98, 72), np.exp(-((z - 4.4585 + .6 * ax ** 2) / .0085) ** 2) * ss(.078, .035, ax) * .62)
+    hx = np.linspace(-.006, .1035, 26); pts = list(zip(hx, head.mouth_z(hx))) + [(.1100, 4.4615), (.1140, 4.4500)]
+    a, _ = stroke(ax, z, pts, [.0054, .0054, .0052, .0050, .0046, .0040, .0034, .0026, .0002]); c = tint((66, 22, 23), a)
+    c = tint((186, 108, 80), blob(.114, 4.462, .012, .014) * .40); c = tint((255, 220, 188), blob(0, 4.418, .050, .018) * .30)
+    r = np.where(lo > .4, .36, r)
+    # small stitched scar under the left eye, nick on the right cheek
+    a, _ = stroke(x, z, [(.104, 4.561), (.140, 4.553), (.178, 4.562)], [.0004, .0017, .0018, .0004]); m = a
+    for qx, qz in ((.122, 4.556), (.142, 4.553), (.162, 4.556)): m = np.maximum(m, stroke(x, z, [(qx - .003, qz + .009), (qx, qz), (qx + .003, qz - .009)], [.0004, .0014, .0004])[0])
+    c = tint((112, 46, 38), m * .9); c = tint((214, 128, 104), np.exp(-((x - .141) / .036) ** 2 - ((z - 4.556) / .010) ** 2) * .30); h = h - 3 * m * fr
+    if base: save(f"{out}/headbase_color.jpg", s.img(c)); return
+    s.write(out, "head", c, np.where(blk > .5, .40, r), h, .5)
 
 
 def t_ear(geo, out):
-    s = Surf(geo, "ear", 1024, ("POSITION", "AO")); s.ao = s.ao ** 1.3; c, r, h = skin(s, s.P); s.write(out, "ear", c, r)
+    s = Surf(geo, "ear", 1024, ("POSITION", "AO")); c, r, h = skin(s, s.P); a = ss(.92, .45, s.ao)
+    c = mix(c, SRGB(206, 118, 88)[None], ss(.98, .70, s.ao) * .45); c = mix(c, SRGB(140, 62, 46)[None], a * .75); s.write(out, "ear", c, r)
 
 
 def t_eye(geo, out):
     R = 1024; g = (np.arange(R) + .5) / R; u, v = np.meshgrid(g, g)
     x, z = (u - .5) / .49 * head.EYE_S[0], (v - .5) / .49 * head.EYE_S[1]            # sheet units from the eye centre
-    c = np.zeros((R, R, 3)) + SRGB(250, 250, 250)
-    q = np.array(head.EYE); cx, cz = head.eye_curve(60).mean(0)
-    # pupils converge: both look straight ahead / slightly inward
-    px, pz = head.PUPIL[0] - cx, head.PUPIL[1] - cz; d = np.hypot(x - px, z - pz)
-    c = mix(c, SRGB(206, 208, 214)[None, None], ss(.060, .100, np.hypot(x, z)) * .5 + ss(.02, .045, z) * .35)
-    c = mix(c, SRGB(96, 92, 96)[None, None], ss(.0215, .0198, d)); c = mix(c, SRGB(226, 226, 228)[None, None], ss(.0178, .0162, d))
-    c = mix(c, SRGB(12, 10, 12)[None, None], ss(.0122, .0106, d)); c = mix(c, SRGB(255, 255, 255)[None, None], ss(.0045, .0030, np.hypot(x - px + .0045, z - pz - .0050)))
+    c = np.zeros((R, R, 3)) + SRGB(253, 252, 252); cx, cz = head.eye_curve(60).mean(0)
+    X, Z = (x + cx).ravel(), (z + cz).ravel(); E = [tuple(q) for q in head.eye_curve(160)]
+    de = dist_poly2d(X, Z, E + E[:1], .3).reshape(R, R)
+    lid = np.interp(X, [.050, .080, .112, .146, .1665], [4.634, 4.650, 4.6675, 4.686, 4.694]).reshape(R, R) - Z.reshape(R, R)      # depth below the upper lid
+    c = mix(c, SRGB(196, 188, 206)[None, None], np.exp(-(de / .011) ** 1.5) * .55); c = mix(c, SRGB(150, 138, 164)[None, None], ss(.020, .002, lid) * .60)
+    d = np.hypot(x - (head.PUPIL[0] - cx), z - (head.PUPIL[1] - cz))
+    c = mix(c, SRGB(206, 200, 208)[None, None], ss(.0235, .0215, d) * .38); c = mix(c, SRGB(150, 140, 150)[None, None], np.exp(-((d - .0222) / .0011) ** 2) * .38)
+    c = mix(c, SRGB(12, 9, 12)[None, None], ss(.0124, .0110, d)); c = mix(c, SRGB(255, 255, 255)[None, None], ss(.0042, .0028, np.hypot(x - (head.PUPIL[0] - cx) + .0045, z - (head.PUPIL[1] - cz) - .0050)))
     save(f"{out}/eye_color.jpg", c, 95)
 
 
@@ -337,7 +370,8 @@ def t_hair(geo, out):
     for f in (24, 46, 90, 170):
         k = np.interp((u + .004 * np.sin(v * 9)) * f % f, np.arange(f + 1), np.r_[(q := r.rand(f)), q[0]]); st += (k - .5) * (24 / f) ** .35
     st /= 2
-    c = mix(np.zeros((R, R, 3)) + SRGB(13, 14, 18), SRGB(40, 43, 54)[None, None], np.clip(.35 + st * .9, 0, 1) * (.35 + .65 * np.sin(np.pi * v)))
+    lit = np.clip(.30 + st * 1.15, 0, 1) * np.interp(v, [0, .10, .34, .62, .90, 1], [.12, .40, 1., .80, .30, .10])        # warm charcoal, lighter strands along the belly of each lock
+    c = mix(np.zeros((R, R, 3)) + SRGB(17, 16, 17), SRGB(92, 88, 82)[None, None], lit * .85)
     save(f"{out}/hair_color.jpg", c); save(f"{out}/hair_normal.jpg", normal_from_height(st * 3.2, k=1.0))
     save(f"{out}/hair_rough.jpg", np.dstack([np.ones((R, R)), .50 - .12 * st, np.zeros((R, R))]))
 
@@ -438,27 +472,27 @@ def t_smoke(geo, out):
     for nm in ("smoke", "wisps"):
         s = Surf(geo, nm, 2048 if nm == "smoke" else 1024, ("POSITION", "AO")); P = s.P; n = noise(P, 5, 9)
         a = ss(1.0, .35, s.ao)
-        c = mix(SRGB(230, 234, 241)[None], SRGB(208, 215, 227)[None], np.clip(.35 + .45 * n, 0, 1)); c = mix(c, SRGB(128, 138, 162)[None], a * .90)
-        fl = noise(P * A(1.4, .6, .8) + .10 * np.stack([noise(P, 6, 31, 2), 0 * n, noise(P, 6, 32, 2)], 1), 9, 33, 2); c = mix(c, SRGB(164, 176, 200)[None], np.exp(-(fl / .16) ** 2) * np.clip(.42 + .35 * n, 0, .7)); c = mix(c, SRGB(248, 250, 253)[None], ss(.30, .75, fl) * .55)
+        c = mix(SRGB(219, 222, 229)[None], SRGB(196, 202, 215)[None], np.clip(.35 + .45 * n, 0, 1)); c = mix(c, SRGB(116, 125, 150)[None], a * .95)
+        fl = noise(P * A(1.4, .6, .8) + .10 * np.stack([noise(P, 6, 31, 2), 0 * n, noise(P, 6, 32, 2)], 1), 9, 33, 2); c = mix(c, SRGB(164, 176, 200)[None], np.exp(-(fl / .16) ** 2) * np.clip(.42 + .35 * n, 0, .7)); c = mix(c, SRGB(238, 240, 245)[None], ss(.30, .75, fl) * .55)
         if nm == "smoke":                                        # shade the carved scrolls
             import wear
             NN = np.zeros_like(P); NN[:, 1] = -1
             for sw in wear.swirl_curves(wear.smoke_curve()):
                 k, g, lip = wear.swirl_depth(P, NN, sw)
-                c[k] = mix(mix(c[k], SRGB(128, 138, 164)[None], g * .62), SRGB(250, 251, 253)[None], lip * .30)
+                c[k] = mix(mix(c[k], SRGB(128, 138, 164)[None], g * .62), SRGB(242, 244, 248)[None], lip * .30)
         s.write(out, nm, c, height=.8 * noise(P, 30, 12, 3), hk=.5)
 
 
 def t_small(geo, out):
     R = 512; g = (np.arange(R) + .5) / R; u, v = np.meshgrid(g, g)
-    save(f"{out}/fur_color.jpg", mix(np.zeros((R, R, 3)) + SRGB(226, 223, 220), SRGB(248, 246, 242)[None, None], ss(.0, .50, v)))
+    save(f"{out}/fur_color.jpg", mix(np.zeros((R, R, 3)) + SRGB(188, 184, 181), SRGB(230, 227, 222)[None, None], ss(.0, .50, v)))
     tw = np.sin(u * R * .5) * .5 + np.sin(v * R * .5) * .5
     save(f"{out}/band_color.jpg", mix(np.zeros((R, R, 3)) + SRGB(172, 28, 34), SRGB(206, 48, 50)[None, None], .5 + .5 * tw)); save(f"{out}/band_normal.jpg", normal_from_height(tw))
 
 
-PARTS = dict(torso=t_torso, marks=lambda g, o: chest_marks(o, g), arm=t_arm, leg=t_leg, head=t_head, ear=t_ear, eye=t_eye, hair=t_hair, jacket=t_jacket, shorts=t_shorts, sash=t_sash, hat=t_hat, smoke=t_smoke, small=t_small)
+PARTS = dict(torso=t_torso, marks=lambda g, o: chest_marks(o, g), arm=t_arm, leg=t_leg, head=t_head, headbase=lambda g, o: t_head(g, o, True), ear=t_ear, eye=t_eye, hair=t_hair, jacket=t_jacket, shorts=t_shorts, sash=t_sash, hat=t_hat, smoke=t_smoke, small=t_small)
 
 if __name__ == "__main__":
     geo, out = sys.argv[1:3]; os.makedirs(out, exist_ok=True)
-    for k in sys.argv[3:] or PARTS:
+    for k in sys.argv[3:] or [q for q in PARTS if q != "headbase"]:
         t = time.time(); PARTS[k](geo, out); print(f"tex {k:8s} {time.time() - t:.1f}s", flush=True)

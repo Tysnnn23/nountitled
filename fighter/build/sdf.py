@@ -62,6 +62,20 @@ class Cone:
         return np.linalg.norm(P - s.a - t[:, None] * ab, axis=1) - (s.ra + (s.rb - s.ra) * t)
 
 
+class Wire:
+    """Tube of constant (or per-point) radius along a polyline; exact distance, so no beads at the joints."""
+
+    def __init__(s, pts, r):
+        s.p, s.r = np.asarray(pts, float), np.broadcast_to(np.asarray(r, float), (len(pts),))
+
+    def __call__(s, P):
+        d = np.full(len(P), 1e3)
+        for a, b, ra, rb in zip(s.p[:-1], s.p[1:], s.r[:-1], s.r[1:]):
+            ab = b - a; t = np.clip(((P - a) @ ab) / (ab @ ab), 0, 1)
+            d = np.minimum(d, np.linalg.norm(P - a - t[:, None] * ab, axis=1) - (ra + (rb - ra) * t))
+        return d
+
+
 def smin(a, b, k):
     if k <= 0:
         return np.minimum(a, b)

@@ -45,7 +45,7 @@ def build(geo, tex, extras=True):
         skin=material("Skin_Body", t("torso_color.jpg"), rough_map=t("torso_rough.jpg"), normal=t("torso_normal.jpg"), nstr=.5, sss=.10),
         face=material("Skin_Face", t("head_color.jpg"), rough_map=t("head_rough.jpg"), normal=t("head_normal.jpg"), nstr=.6, sss=.08),
         ear=material("Skin_Ear", t("ear_color.jpg"), rough_map=t("ear_rough.jpg"), sss=.10),
-        eye=material("Eye", t("eye_color.jpg"), rough=.25, coat=.5),
+        eye=material("Eye", t("eye_color.jpg"), rough=.35, coat=.18),
         teeth=material("Teeth", color=(246, 243, 234), rough=.22, coat=.6), gums=material("Gums", color=(150, 44, 52), rough=.3, coat=.4),
         hair=material("Hair", t("hair_color.jpg"), rough_map=t("hair_rough.jpg"), normal=t("hair_normal.jpg"), nstr=.7, coat=.06, coat_r=.35),
         arm=material("Transformed_Arm", t("arm_color.jpg"), rough_map=t("arm_rough.jpg"), normal=t("arm_normal.jpg"), nstr=.35, coat=.85, coat_r=.20, spec=.35),
@@ -91,7 +91,7 @@ def build(geo, tex, extras=True):
     uv = np.clip((q - [-.80, 2.95]) / 1.6, 0, 1)[F.ravel()]
     o = bpy.data.objects.new("15_TorsoMarkings", new_mesh("15_TorsoMarkings", W * S, F, uv)); o.data.materials.append(M["marks"]); root.objects.link(o); O["marks"] = o
     for k in ("body", "head", "armL", "armR", "legL", "legR", "jacket", "shorts", "sash", "hair", "rope", "sanL", "sanR", "marks"):
-        md = O[k].modifiers.new("Subdivision", "SUBSURF"); md.levels = 0; md.render_levels = 1      # smooth at render, light in the viewport
+        md = O[k].modifiers.new("Subdivision", "SUBSURF"); md.uv_smooth = "NONE"; md.levels = 0; md.render_levels = 1      # smooth at render, light in the viewport
     if extras:
         ex = bpy.data.collections.new("Optional_ExtraSmoke"); sc.collection.children.link(ex)
         O["wisps"] = obj("14b_Smoke_LimbWisps_optional", "wisps", "wisps", coll=ex); O["wisps"].hide_render = True; O["wisps"].hide_viewport = True
