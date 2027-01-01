@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:#5f7488}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';import {cel,ink,disp,SUN,HI,RES} from './cel.js';
+const r=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});r.outputColorSpace=THREE.LinearSRGBColorSpace;document.body.append(r.domElement);const sc=new THREE.Scene(),L={};
+// shots: {w,h,glb:['glb/head.glb'],pos:[x,y,z],at:[x,y,z],up:[..],fov,sun:[..],morph:{Yell:1},hide:'regex',bg:'#hex',rot:{node:[x,y,z]}}   three.js axes: x = character's left, y up, z towards the viewer
+window.shoot=async o=>{r.setPixelRatio(1);r.setSize(o.w||900,o.h||900,false);RES.value.set(o.w||900,o.h||900);r.setClearColor(disp(o.bg||'#5f7488'));HI.value.set(...(o.hi||[-.10,.92,.38])).normalize();if(o.sun)SUN.value.set(...o.sun).normalize();
+ for(const u of Object.keys(L))L[u].visible=o.glb.includes(u);
+ for(const u of o.glb)if(!L[u]){const g=(await new GLTFLoader().loadAsync(u)).scene;L[u]=g;sc.add(g);const M=[];g.traverse(m=>m.isMesh&&M.push(m));for(const m of M){const n=m.material.name.replace(/\.\d+$/,'');m.frustumCulled=false;const two=m.material.side===THREE.DoubleSide;const w=m.userData.ink??1.7;m.material=await cel('tex',n,{rubber:m.userData.rubber||0,thr:m.userData.thr??.46,side:two?THREE.DoubleSide:THREE.FrontSide});if(w>0)ink(m,w,m.userData.inkColor||'#0d0709')}}
+ sc.traverse(m=>{if(m.isMesh&&!m.name.endsWith('_ink')){m.material.visible=!(o.hide&&new RegExp(o.hide).test(m.name));for(const c of m.children)if(c.name.endsWith('_ink'))c.visible=m.material.visible;if(m.morphTargetDictionary)for(const k in m.morphTargetDictionary)m.morphTargetInfluences[m.morphTargetDictionary[k]]=(o.morph||{})[k]||0}if(o.rot&&o.rot[m.name])m.rotation.set(...o.rot[m.name])});
+ const c=new THREE.PerspectiveCamera(o.fov||25,(o.w||900)/(o.h||900),.05,200);c.up.set(...(o.up||[0,1,0]));c.position.set(...o.pos);c.lookAt(...o.at);r.render(sc,c);return r.domElement.toDataURL('image/png')};document.body.dataset.ready=1;
+</script>
