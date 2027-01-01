@@ -2,7 +2,7 @@
 import sys, os, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bpy, numpy as np
-import torso, limbs, head, wear, meshkit
+import torso, limbs, head, wear, meshkit, boundman
 
 
 def parts():
@@ -19,7 +19,7 @@ def parts():
     lv = int(os.environ.get("LIMB_LEVEL", 3))
     return dict(torso=one("torso", torso.torso_mesh), shorts=one("shorts", torso.shorts_mesh), sash=one("sash", torso.sash_parts), arm=one("arm", lambda: limbs.arm_mesh(lv)), leg=one("leg", lambda: limbs.leg_mesh(lv)),
                 head=hd, face=face, hair=one("hair", head.hair_mesh), jacket=one("jacket", wear.jacket_mesh), hat=hat, rope=one("rope", wear.rope_mesh), fur=one("fur", wear.fur_mesh),
-                sandal=one("sandal", wear.sandal_mesh), smoke=one("smoke", wear.smoke_mesh), wisps=one("wisps", wear.wisps_mesh))
+                sandal=one("sandal", wear.sandal_mesh), smoke=one("smoke", boundman.scarf_mesh), wisps=one("wisps", boundman.loops_mesh))
 
 
 if __name__ == "__main__":

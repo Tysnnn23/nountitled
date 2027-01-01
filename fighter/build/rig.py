@@ -6,8 +6,10 @@ import bpy, numpy as np
 from mathutils import Vector
 from meshkit import S
 import limbs as Lm
+import boundman
 
 A = lambda *v: np.array(v, float)
+PART = dict(armL="arm", armR="arm", legL="leg", legR="leg", furL="fur", furR="fur", sanL="sandal", sanR="sandal", band="hatband")
 M_ = A(-1, 1, 1)
 
 
@@ -78,8 +80,9 @@ def weights(k, P):
     return {"head": one}                                                   # head, ears, eyes, teeth, hair
 
 
-def rig(O):
-    B = bones(); arm = bpy.data.armatures.new("Fighter_Rig"); ao = bpy.data.objects.new("Fighter_Rig", arm); bpy.context.scene.collection.objects.link(ao)
+def rig(O, bound=False):
+    """weights come from the base sculpt; with bound=True the meshes and the joints are then reshaped to the inflated body."""
+    B = bones(); B = boundman.bones(B, False) if bound else B; arm = bpy.data.armatures.new("Fighter_Rig"); ao = bpy.data.objects.new("Fighter_Rig", arm); bpy.context.scene.collection.objects.link(ao)
     bpy.context.view_layer.objects.active = ao; ao.select_set(True); bpy.ops.object.mode_set(mode="EDIT")
     for n, (a, b, p) in B.items():
         e = arm.edit_bones.new(n); e.head, e.tail = Vector(a * S), Vector(b * S); e.roll = 0
@@ -91,6 +94,9 @@ def rig(O):
         for n, w in W.items():
             g = o.vertex_groups.new(name=n); w = np.round(np.clip(w / np.maximum(T, 1e-6), 0, 1), 2)
             for v in np.unique(w[w > .015]): g.add(np.nonzero(w == v)[0].tolist(), float(v), "REPLACE")
+        if bound:
+            part = PART.get(k) or ("ear" if "Ear" in k else "eye" if "Eye" in k else k); m = M_ if part in ("arm", "leg", "fur", "sandal") and k[-1] == "R" else A(1, 1, 1)
+            me.vertices.foreach_set("co", (boundman.warp(part, P * m, False) * m * S).astype(np.float32).ravel()); me.update()
         m = o.modifiers.new("Armature", "ARMATURE"); m.object = ao
         if len(o.modifiers) > 1: o.modifiers.move(len(o.modifiers) - 1, 0)                 # bend first, then smooth
         o.parent = ao

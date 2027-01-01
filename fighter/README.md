@@ -1,6 +1,6 @@
 # Fighter – personnage 3D
 
-Personnage original au style animé, modélisé d'après la planche de référence (face, profil, dos, trois-quarts).
+Personnage original au style animé, modélisé d'après la planche de référence (face, profil, dos, trois-quarts), dans sa forme Boundman : torse gonflé, jambes courtes, poings géants fermés, bras et jambes noirs et cramoisis, contour des yeux noir épais, écharpe de vapeur.
 
 | Fichier | Contenu |
 | --- | --- |
@@ -15,6 +15,7 @@ Corps, tête (oreilles, yeux, dents), cheveux, bras gauche et droit, jambe gauch
 
 ## Réglages utiles
 
+- **Forme Boundman :** `build/boundman.py` déforme tout le modèle d'un seul bloc (corps, vêtements, squelette). Les réglages sont en tête de fichier : `HAND` pour la taille des poings, `SX`, `SF`, `SB` pour le volume du torse, `STANCE` pour la pose des bras.
 - **Expression :** la tête (`02_Head`) est fermée et sévère comme sur la planche. La clé de forme `Snarl_ClenchedTeeth` (0 à 1) donne la grimace dents serrées.
 - **Fumée en plus :** la collection `Optional_ExtraSmoke` contient des volutes autour des membres. Elle est masquée par défaut.
 - **Lissage :** les pièces organiques ont un modificateur de subdivision (0 dans la vue, 1 au rendu).

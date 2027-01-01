@@ -194,14 +194,16 @@ def chest_marks(out, geo=None):
     st, sc = poly_sdf(tat, box, res), poly_sdf([scar], box, res)
     H, W = st.shape
     zz, xx = np.mgrid[0:H, 0:W]; P = np.stack([xx.ravel() / res, zz.ravel() * 0., zz.ravel() / res], 1)
+    st = st - .020 * ss(3.72, 4.10, zz / res + box[1]) - .016 * ss(.42, .66, np.abs(xx / res + box[0])) * ss(3.45, 3.80, zz / res + box[1])      # fuller ink up to the shoulders, thin slits of skin left
     n = noise(P, 14, 3).reshape(H, W); n2 = noise(P * A(1, 1, .35), 60, 5, 3).reshape(H, W)
     e = .0045
     col = np.zeros((H, W, 3)) + SRGB(202, 134, 125)
     col = mix(col, SRGB(214, 150, 138)[None, None], np.clip(.5 + .5 * n2, 0, 1) * .55)
     col = mix(col, SRGB(176, 98, 94)[None, None], ss(-.05, 0, sc) * .55)
     col = mix(col, SRGB(104, 44, 42)[None, None], ss(-e * 1.5, -e * .9, sc))
-    tc = mix(np.zeros((H, W, 3)) + SRGB(104, 20, 38), SRGB(134, 32, 52)[None, None], np.clip(.4 + .5 * n, 0, 1))
-    tc = mix(tc, SRGB(70, 12, 26)[None, None], ss(-.008, -.002, st))
+    fade = np.clip(ss(3.52, 4.06, zz / res + box[1]) + .12 * n + .35 * ss(.50, .76, np.abs(xx / res + box[0])) * (zz / res + box[1] > 3.3), 0, 1)
+    tc = mix(np.zeros((H, W, 3)) + SRGB(118, 14, 36), SRGB(13, 9, 14)[None, None], fade)
+    tc = mix(tc, SRGB(54, 6, 18)[None, None], ss(-.008, -.002, st) * (1 - fade))
     on = st < .004
     col = np.where(on[..., None], tc, col)
     al = np.maximum(ss(.0010, -.0010, st), ss(.0010, -.0010, sc))
@@ -217,41 +219,38 @@ def chest_marks(out, geo=None):
     save(f"{out}/marks_normal.jpg", normal_from_height(hgt, k=.55))
 
 
-def limb(s, f, glow, seed, base_boost=1.0, w0=.0105, w1=.052, calm=None):
-    P = s.P
-    gap = np.empty(len(P))
+def limb(s, f, N, seed, w0=.016, lick=1.0, light=(.42, -.46, .78), knuckle=None, fr=1.0):
+    """Boundman skin: black, crimson flames that start in the creases, hot pink cores, hard white highlights ringed with crimson."""
+    P = s.P; gap = np.empty(len(P))
     for i in range(0, len(P), 400000): gap[i:i + 400000] = f(P[i:i + 400000], crease=True)[1]
-    n = noise(P, 6, seed); n2 = noise(P * A(1, 1, .4), 40, seed + 1, 3)
-    wv = w0 * (.55 + .95 * np.clip(.5 + .6 * noise(P, 4, seed + 9, 2), 0, 1))
-    core = np.exp(-(gap / wv) ** 2) * np.clip(.62 + .55 * n, .12, 1); halo = np.exp(-(gap / w1) ** 1.3)
-    if calm is not None: core, halo = core * (1 - .80 * calm), halo * (1 - .45 * calm)
-    red = np.clip(halo * .60 + glow, 0, 1)
-    c = mix(SRGB(42, 6, 14)[None], SRGB(76, 13, 27)[None], np.clip(.45 + .4 * n + .15 * n2, 0, 1))
-    c = mix(c, SRGB(158, 18, 48)[None], red * .92)
-    c = mix(c, SRGB(226, 46, 92)[None], core * .85 * base_boost)
-    c = mix(c, SRGB(248, 118, 146)[None], core ** 6 * .45 * base_boost)
-    r = .24 + .05 * n + .04 * n2 - .04 * core
-    return c, r + .08, .35 * n2
+    Q = P + .05 * np.stack([noise(P, 5, seed + k, 2) for k in (21, 22, 23)], 1)
+    n = noise(P, 5, seed); tap = np.clip(.5 + .75 * noise(P, 3.6, seed + 9, 2), 0, 1)                   # swelling and thinning of every line
+    w = w0 * (.25 + 1.75 * tap); line = ss(w, w * .72, gap); hot = ss(w * .45, w * .2, gap) * ss(.45, .8, tap)
+    r = np.abs(noise(Q * A(1.5, 1.5, .55), 6.5 * fr, seed + 3, 2)); z = ss(-.15, .45, noise(P * A(1, 1, .6), 3.6 * fr, seed + 5, 2)) * lick      # licks: long tapered streaks along the limb
+    fl = ss(.085 * z, .060 * z, r) * (z > .05)
+    halo = np.exp(-(gap / (.040 + .05 * tap)) ** 1.5); k = np.clip(halo * .75 + (0 if knuckle is None else knuckle), 0, 1)
+    c = mix(np.zeros((len(P), 3)) + SRGB(10, 9, 13), SRGB(26, 20, 28)[None], np.clip(.35 + .5 * n, 0, 1))
+    c = mix(c, SRGB(98, 8, 30)[None], k * .85); red = np.maximum(line, fl * (1 - .35 * halo))
+    c = mix(c, SRGB(186, 16, 50)[None], red); c = mix(c, SRGB(240, 78, 112)[None], hot * .9)
+    l = N @ norm(A(*light)) + .030 * noise(P * A(1, 1, .5), 5, seed + 7, 2) - .55 * np.exp(-(gap / .030) ** 2)
+    c = mix(c, SRGB(196, 20, 56)[None], ss(.938, .943, l)); c = mix(c, SRGB(252, 150, 172)[None], ss(.966, .970, l)); c = mix(c, SRGB(255, 244, 248)[None], ss(.978, .982, l))
+    return c, .26 + .05 * n, .25 * n
 
 
 def t_arm(geo, out):
-    s = Surf(geo, "arm", 2048); P = s.P; L = limbs
-    hd = (P - L.WR) @ L.HD
-    g = .30 * ss(.05, .55, hd)
+    s = Surf(geo, "arm", 2048); P = s.P; L = limbs; k = np.zeros(len(P))
     for nme, (p, r) in L.FING.items():
-        for i, w in ((0, .055), (1, .032), (2, .030)): g = np.maximum(g, .85 * np.exp(-(np.linalg.norm(P - p[i] - L.HB * r[i], axis=1) / w) ** 2))
-    for q in L.THUMB[1:3]: g = np.maximum(g, .7 * np.exp(-(np.linalg.norm(P - q, axis=1) / .075) ** 2))
-    c, r, h = limb(s, L.arm_field(), g, 3, calm=ss(.06, .30, hd))
-    s.write(out, "arm", c, r, h, .5)
+        for i, w in ((0, .060), (1, .036), (2, .030)): k = np.maximum(k, .55 * np.exp(-(np.linalg.norm(P - p[i] - L.HB * r[i], axis=1) / w) ** 2))
+    hd = ss(-.05, .15, (P - L.WR) @ L.HD)[:, None]; N = mesh_normals(geo, "arm", P)
+    c, r, h = limb(s, L.arm_field(), N, 3, .0135, knuckle=k); c2, _, _ = limb(s, L.arm_field(), N, 3, .0085, 1.25, (.80, -.20, .56), k, 1.7)          # finer lines on the small volumes of the hand
+    s.write(out, "arm", c * (1 - hd) + c2 * hd, r, h, .4)
 
 
 def t_leg(geo, out):
-    s = Surf(geo, "leg", 2048); P = s.P; L = limbs
-    g = .42 * ss(.34, .10, P[:, 2])
-    for p, r in L.TOES: g = np.maximum(g, .55 * np.exp(-(np.linalg.norm(P - p[1], axis=1) / .05) ** 2))
-    c, r, h = limb(s, L.leg_field(), g, 7, .42, .0080, .024, calm=np.maximum(.30 + .70 * ss(.30, .15, P[:, 2]), .80 * ss(.06, .16, P[:, 1])))
-    c = c * (.86 + .14 * ss(.42, .20, P[:, 2]))[:, None]
-    s.write(out, "leg", c, r, h, .5)
+    s = Surf(geo, "leg", 2048); P = s.P; L = limbs; k = np.zeros(len(P))
+    for p, r in L.TOES: k = np.maximum(k, .5 * np.exp(-(np.linalg.norm(P - p[1], axis=1) / .05) ** 2))
+    c, r, h = limb(s, L.leg_field(), mesh_normals(geo, "leg", P), 7, .0085, 1.1, (.35, -.80, .30), k)
+    s.write(out, "leg", c, r, h, .4)
 
 
 def dist_poly2d(x, z, pts, pad=.07):
@@ -318,6 +317,8 @@ def t_head(geo, out, base=False):
     de = dist_poly2d(ax, z, R + R[:1]); ins = in_poly(ax, z, R) | in_poly(ax, z, E)
     c = tint((168, 88, 66), np.exp(-(de / .020) ** 2) * .46); c = tint((150, 76, 58), blob(.040, 4.662, .024, .020) * .42)
     blk = np.maximum(ss(.0014, 0, de), ins * 1.) * fr
+    if not base:                                                              # Boundman glare: heavy black mask round the eyes, tanned upper face, scratches
+        c = tint((158, 92, 58), ss(4.588, 4.632, z + .10 * ax) * ss(4.99, 4.86, z) * .46); wd = .0035 + .0125 * ss(.060, .185, ax) + .0060 * ss(4.64, 4.69, z); blk = np.maximum(blk, ss(wd + .0016, wd, de) * fr)
     if base: blk = np.maximum(ss(.0052, .0034, dist_poly2d(ax, z, E + E[:1])), in_poly(ax, z, E) * 1.) * fr
     # lower lid: bright pad and the fold under it
     t = np.linspace(-.9, .9, 9); px, pz = .118 + .056 * t, 4.578 + .012 * t ** 2
@@ -327,7 +328,14 @@ def t_head(geo, out, base=False):
     for pts, w, k in (([(.019, 4.680), (.030, 4.716), (.047, 4.752), (.071, 4.790)], [.0012, .0030, .0030, .0020, .0002], 1.), 
                       ([(.088, 4.752), (.104, 4.772), (.126, 4.784)], [.0001, .0014, .0001], .45)):
         a, d = stroke(ax, z, pts, w); c = tint((190, 112, 80), np.exp(-(d / .013) ** 2) * .34 * k); c = tint((124, 58, 42), a * .72 * k); h = h - 3 * a * k * fr
-    c = mix(c, SRGB(42, 14, 18)[None], blk)
+    c = mix(c, SRGB(42, 14, 18)[None] if base else SRGB(12, 7, 10)[None], blk)
+    if not base:
+        rs = np.random.RandomState(8); m = np.zeros(len(P))
+        for cx, cz, an, ct in ((.175, 4.545, -.9, 4), (-.168, 4.540, -2.2, 4), (.120, 4.835, -1.1, 3), (-.140, 4.820, -2.0, 3), (.085, 4.425, -.8, 3), (-.095, 4.430, -2.3, 3), (-.215, 4.600, -1.9, 2), (.212, 4.610, -1.2, 2)):
+            for i in range(ct):
+                l = rs.uniform(.022, .044); a0 = an + rs.uniform(-.15, .15); qx, qz = cx + (i - ct / 2) * .0115 * np.sin(-an), cz + (i - ct / 2) * .0115 * np.cos(an) + rs.uniform(-.008, .008); e = A(np.cos(a0), np.sin(a0)) * l / 2
+                m = np.maximum(m, stroke(x, z, [(qx - e[0], qz - e[1]), (qx, qz), (qx + e[0], qz + e[1])], [.0002, .0011, .0002])[0])
+        c = tint((112, 58, 38), m * .78 * (1 - blk))
     # lips: soft upper shadow, dark tapering line, warm lower lip with its own light, shadow under it
     c = tint((198, 116, 88), np.exp(-((z - mz - .009) / .010) ** 2) * ss(.105, .06, ax) * .38)
     lo = ss(mz, mz - .005, z) * ss(mz - .033 + .14 * ax, mz - .020 + .10 * ax, z) * ss(.088, .060, ax)
@@ -359,8 +367,8 @@ def t_eye(geo, out):
     lid = np.interp(X, [.050, .080, .112, .146, .1665], [4.634, 4.650, 4.6675, 4.686, 4.694]).reshape(R, R) - Z.reshape(R, R)      # depth below the upper lid
     c = mix(c, SRGB(196, 188, 206)[None, None], np.exp(-(de / .011) ** 1.5) * .55); c = mix(c, SRGB(150, 138, 164)[None, None], ss(.020, .002, lid) * .60)
     d = np.hypot(x - (head.PUPIL[0] - cx), z - (head.PUPIL[1] - cz))
-    c = mix(c, SRGB(206, 200, 208)[None, None], ss(.0235, .0215, d) * .38); c = mix(c, SRGB(150, 140, 150)[None, None], np.exp(-((d - .0222) / .0011) ** 2) * .38)
-    c = mix(c, SRGB(12, 9, 12)[None, None], ss(.0124, .0110, d)); c = mix(c, SRGB(255, 255, 255)[None, None], ss(.0042, .0028, np.hypot(x - (head.PUPIL[0] - cx) + .0045, z - (head.PUPIL[1] - cz) - .0050)))
+    c = mix(c, SRGB(44, 12, 14)[None, None], ss(.0206, .0192, d)); c = mix(c, SRGB(150, 58, 44)[None, None], ss(.0176, .0164, d)); c = mix(c, SRGB(104, 32, 28)[None, None], ss(.0176, .0164, d) * ss(-.004, .012, z - (head.PUPIL[1] - cz)) * .8)
+    c = mix(c, SRGB(14, 7, 9)[None, None], ss(.0088, .0076, d)); c = mix(c, SRGB(255, 255, 255)[None, None], ss(.0044, .0030, np.hypot(x - (head.PUPIL[0] - cx) + .0070, z - (head.PUPIL[1] - cz) - .0075)))
     save(f"{out}/eye_color.jpg", c, 95)
 
 
@@ -469,18 +477,12 @@ def t_hat(geo, out):
 
 
 def t_smoke(geo, out):
-    for nm in ("smoke", "wisps"):
-        s = Surf(geo, nm, 2048 if nm == "smoke" else 1024, ("POSITION", "AO")); P = s.P; n = noise(P, 5, 9)
-        a = ss(1.0, .35, s.ao)
-        c = mix(SRGB(219, 222, 229)[None], SRGB(196, 202, 215)[None], np.clip(.35 + .45 * n, 0, 1)); c = mix(c, SRGB(116, 125, 150)[None], a * .95)
-        fl = noise(P * A(1.4, .6, .8) + .10 * np.stack([noise(P, 6, 31, 2), 0 * n, noise(P, 6, 32, 2)], 1), 9, 33, 2); c = mix(c, SRGB(164, 176, 200)[None], np.exp(-(fl / .16) ** 2) * np.clip(.42 + .35 * n, 0, .7)); c = mix(c, SRGB(238, 240, 245)[None], ss(.30, .75, fl) * .55)
-        if nm == "smoke":                                        # shade the carved scrolls
-            import wear
-            NN = np.zeros_like(P); NN[:, 1] = -1
-            for sw in wear.swirl_curves(wear.smoke_curve()):
-                k, g, lip = wear.swirl_depth(P, NN, sw)
-                c[k] = mix(mix(c[k], SRGB(128, 138, 164)[None], g * .62), SRGB(242, 244, 248)[None], lip * .30)
-        s.write(out, nm, c, height=.8 * noise(P, 30, 12, 3), hk=.5)
+    """steam: white, with long soft blue strands that follow the band (u round it, v along it)."""
+    R = 1024; g = (np.arange(R) + .5) / R; u, v = np.meshgrid(g, g); th = 2 * np.pi * u
+    P = np.stack([np.cos(th).ravel() * .5, np.sin(th).ravel() * .5, v.ravel() * 1.6], 1); n = noise(P, 3.2, 9, 3).reshape(R, R); m = noise(P, 7, 12, 3).reshape(R, R)
+    c = mix(np.zeros((R, R, 3)) + SRGB(250, 251, 255), SRGB(206, 216, 240)[None, None], ss(.05, .30, n)); c = mix(c, SRGB(184, 198, 232)[None, None], ss(.18, .36, m) * .45)
+    for nm in ("smoke", "wisps"): save(f"{out}/{nm}_color.jpg", c)
+    save(f"{out}/smoke_normal.jpg", normal_from_height(1.2 * n, k=.5))
 
 
 def t_small(geo, out):
