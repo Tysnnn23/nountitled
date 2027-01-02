@@ -5,7 +5,7 @@ from pose import *
 from mathutils import Vector, Matrix
 TEX = os.environ.get("VF_TEX", os.path.join(CACHE, "..", "textures"))
 #        part: (object name, material name, outline thickness, collection)
-PARTS = dict(torso=("Body_Torso", "Skin", .022), markings=("Torso_Markings", "Markings_Scar", 0), head=("Head", "Face", .017), eyes=("Eyes", "Eyes", 0), teeth=("Teeth", "Teeth", 0), tongue=("Tongue", "Tongue", 0), hair=("Hair", "Hair", .010), armR=("Arm_R_Transformed", "Arm_R", .030), armL=("Arm_L_Transformed", "Arm_L", .026), legR=("Leg_R_Transformed", "Leg_R", .018), legL=("Leg_L_Transformed", "Leg_L", .018),
+PARTS = dict(torso=("Body_Torso", "Skin", .022), markings=("Torso_Markings", "Markings_Scar", 0), head=("Face", "Face", .017), eyes=("Eyes", "Eyes", 0), teeth=("Teeth", "Teeth", 0), tongue=("Tongue", "Tongue", 0), hair=("Hair", "Hair", .010), armR=("Arm_R_Transformed", "Arm_R", .030), armL=("Arm_L_Transformed", "Arm_L", .026), legR=("Leg_R_Transformed", "Leg_R", .018), legL=("Leg_L_Transformed", "Leg_L", .018),
              jacket=("Jacket", "Jacket", .020), sash=("Sash", "Sash", .018), shorts=("Shorts", "Shorts", .022), fur=("Fur_Cuffs", "Fur", .018), rope=("Rope_Necklace", "Rope", .010), hat=("Straw_Hat", "Straw", .018), band=("Straw_Hat_Band", "Hat_Band", 0), smoke=("Smoke", "Smoke", 0), backdrop=("Backdrop_Video_Shot", "Backdrop", 0))
 
 

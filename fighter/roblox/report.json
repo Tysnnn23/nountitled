@@ -1,7 +1,7 @@
 {
  "triangles": {
   "Body_Torso": 4200,
-  "Head": 4000,
+  "Face": 4000,
   "Eyes": 259,
   "Teeth": 420,
   "Tongue": 120,

@@ -1,5 +1,5 @@
 """Shows an FBX the way Roblox Studio does: one-sided faces, lit smooth plastic, textures at their real size.  studio.py <fbx> <out.png> <yaw,pitch> <res> <cx/cy/cz/size> [lit|set|flat] [texture limit]
-   lit: plain import (sun + ambient)   set: with the colour settings of reglages_studio.lua, (light + strength) x tint x drawing   flat: the drawing alone"""
+   lit: plain import (sun + ambient)   set: with the flat colour settings of the game, (light + strength) x tint x drawing   flat: the drawing alone"""
 import sys
 from mesh import *
 import look, scene, addon_utils

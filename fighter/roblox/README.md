@@ -5,8 +5,7 @@ C'est le modèle validé sur l'aperçu : même pose, mêmes volumes, mêmes dess
 | Fichier | Contenu |
 |---|---|
 | `fighter_rig.fbx` | le fichier à importer dans Studio (textures incluses) |
-| `reglages_studio.lua` | réglages d'affichage, à coller dans la barre de commande après l'import |
-| `textures/` | les mêmes textures en PNG, plus `Flat_Light_Mask.png` pour les couleurs à plat |
+| `textures/` | les mêmes textures en PNG |
 | `fighter_rig.blend` | la source Blender |
 | `apercus/` | comparaison avec le modèle validé, tous les côtés, test du squelette, corps avant la transformation |
 | `report.json` | triangles par pièce, liste des os |
@@ -23,12 +22,11 @@ Volumes réduits vérifiés sur les aperçus (1 = taille finale) : torse 0,72, b
 
 ## Importer
 
-1. Dans Studio : **Import 3D**, puis `fighter_rig.fbx`. Taille attendue : environ 8 × 9,5 × 6 studs (largeur × hauteur × profondeur).
-2. S'il regarde vers l'arrière, change **World Forward** dans la fenêtre d'import.
-3. Sélectionne le modèle, puis colle `reglages_studio.lua` dans la barre de commande. Le contour noir ne doit ni projeter d'ombre ni être visible des deux côtés, sinon il assombrit tout le corps.
-4. Pour des couleurs à plat comme sur l'aperçu : importe `textures/Flat_Light_Mask.png` comme image, mets son identifiant dans `MASK_ID` et relance le script.
+Suis `piece_battleground/docs/INSTALLATION.md` : deux imports, puis une ligne à coller. Cette ligne règle le contour, les couleurs à plat et la taille, et range le modèle dans le jeu.
 
-L'import et le script n'ont pas encore été essayés dans Studio.
+La tête s'appelle `Face` parce qu'un os s'appelle déjà `Head` : avec le même nom, Studio supprimerait l'os.
+
+L'import n'a pas encore été essayé dans Studio.
 
 ## Chiffres
 
