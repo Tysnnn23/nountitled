@@ -17,6 +17,7 @@ local Lance = require(script.Parent.Lance)
 local Licks = require(script.Parent.Licks)
 local Meshes = require(script.Parent.Meshes)
 local Rays = require(script.Parent.Rays)
+local Scarf = require(script.Parent.Scarf)
 local Smash = require(script.Parent.Smash)
 local Styles = require(script.Parent.Styles)
 
@@ -24,7 +25,8 @@ local KongGun = {}
 KongGun.__index = KongGun
 
 -- Place: of a joint of the body. Dust: a ring of dust on the ground around him, its radius in studs and its strength.
-export type Body = { Place: (string) -> Vector3, root: BasePart, ground: Ground.Ground, Dust: (number, number) -> () }
+-- Room: studs from his middle straight ahead to a wall.
+export type Body = { Place: (string) -> Vector3, root: BasePart, ground: Ground.Ground, Dust: (number, number) -> (), Room: () -> number }
 type Shell = { shape: Meshes.Shape, at: CFrame, age: number } -- opens once: the crest of dust he leaves, the edge of the bubble of air
 type Sources = { nova: Kit.Source, warmth: Kit.Source, gold: Kit.Source, dark: Kit.Source, red: Kit.Source, spikes: Kit.Source, spring: Kit.Source }
 type Stock = {
@@ -53,24 +55,28 @@ type Fields = {
 	lickWait: number,
 	lineWait: number,
 	side: number,
-	from: Vector3, -- where the fist was when it left
+	from: Vector3, -- where the elbow was when the fist left: the forearm was folded in front of it
 	hush: number, -- seconds since the attack was interrupted, below 0 when it was not
 }
 export type KongGun = typeof(setmetatable({} :: Fields, KongGun))
 
 local RULES, TUNING = Config.Attacks.KongGun, Config.Effects.KongGun
+local SHOULDER, ELBOW, FIST = "LeftShoulder", "LeftElbow", "LeftFist" -- the arm that strikes
 local TAU = 2 * math.pi
 local UP = Vector3.yAxis
 local smooth = Timeline.smooth
 local LATE = 0.1 -- seconds: an event older than this is not shown any more to who comes in the middle
 local LEAVE = RULES.At - 0.04 -- the fist starts to move a little before the blow
+local READY = RULES.At - 0.14 -- the scarf leaves the way of the arm
 local WAKE = RULES.At + 0.1 -- the loop of smoke that he leaves under him
 local OVER = RULES.Length + 0.4 -- everything that hangs on him is gone
 local MELT = 0.12 -- seconds for what was in the air when he is interrupted
 local GATHER = RULES.Launch - 0.06 -- nothing is drawn to the fist after this
 local CREST_LIFE, BUBBLE_LIFE = 0.32, 0.22 -- seconds
-local LOW = 2 -- the one of Licks.Tail that leaves from his hips: on the right, the others would pass in front of the fist
+local LOW = 2 -- the one of Licks.Tail that leaves from his hips: on the side of the loaded arm, the others would pass in front of it
 local BEYOND = Vector2.new(95, 95) -- degrees: his splinters leave on the far side of him, never towards the eye
+local BUILT, BALL = 2.5, 1.8 -- studs from the shoulder to the elbow: as built, and when the arm is a ball
+local CHEST, INSIDE = 0.6, 1 -- studs: from the middle of an enemy up to where the fist lands, and from his side, where the server measures, to his middle
 local REACH = 4.3 -- studs: where the splinters that go to the fist come from
 
 local GOLD: Rays.Look = { picture = "Shard", color = "Gold", wide = 1.7, foot = 1, tip = 1, clear = 0, glow = 0.3, rush = 1.8 }
@@ -218,13 +224,13 @@ local function jerk(self: KongGun, stock: Stock, index: number, isOld: boolean)
 	if isOld then
 		return
 	end
-	local elbow, fist = self.body.Place("RightElbow"), self.body.Place("RightFist")
+	local elbow, fist = self.body.Place(ELBOW), self.body.Place(FIST)
 	local arm = fist - elbow
 	local axis = if arm.Magnitude > 0.05 then arm.Unit else UP
-	stock.hoops:Throw(fist - axis * 0.8, axis, 3.4, 1.5, 0.15, 0.35, Kit.colors.Wind)
+	stock.hoops:Throw(fist - axis * 0.8, axis, 3.4 + 0.3 * index, 1.4 + 0.25 * index, 0.15, 0.35, Kit.colors.Wind)
 	if index % 2 == 0 then
 		stock.licks:Throw(Licks.Coil, function()
-			return self.body.Place("RightFist")
+			return self.body.Place(FIST)
 		end, 1, 1, 0.95)
 	end
 end
@@ -273,7 +279,7 @@ end
 
 local function blow(self: KongGun, stock: Stock, eye: Vector3)
 	local kit, body = self.kit, self.body
-	local elbow, fist = body.Place("RightElbow"), body.Place("RightFist")
+	local elbow, fist = body.Place(ELBOW), body.Place(FIST)
 	local way = body.root.CFrame.LookVector
 	star(self, stock, TUNING.StarSize)
 	kit:Burst(stock.sources.dark, 6)
@@ -297,7 +303,7 @@ end
 
 local function gather(self: KongGun, stock: Stock, dt: number)
 	local kit, random = self.kit, self.kit.random
-	local fist = self.body.Place("RightFist")
+	local fist = self.body.Place(FIST)
 	local force = smooth(0.06, 0.4, self.age)
 	self.pullWait -= dt
 	if self.pullWait <= 0 and #stock.pulls > 0 then
@@ -314,7 +320,7 @@ local function gather(self: KongGun, stock: Stock, dt: number)
 		self.lickWait = kit:Pick(0.15, 0.1, 0.07)
 		self.side = -self.side
 		stock.licks:Throw(Licks.Drawn, function()
-			return self.body.Place("RightFist")
+			return self.body.Place(FIST)
 		end, self.side, 0.9, 0.5 + 0.35 * force)
 	end
 end
@@ -337,7 +343,7 @@ local function fly(self: KongGun, stock: Stock, dt: number)
 		self.side = -self.side
 		stock.licks:Throw(Licks.Tail, function()
 			return body.Place("Chest")
-		end, self.side, 0.9, 0.95, if self.side > 0 then LOW else nil, back(self))
+		end, self.side, 0.9, 0.95, if self.side < 0 then LOW else nil, back(self))
 	end
 end
 
@@ -371,7 +377,7 @@ function KongGun.Start(self: KongGun, age: number)
 	end
 	self.age, self.last, self.hush = age, if age < LATE then -1 else age - LATE, -1
 	self.pullWait, self.lickWait, self.lineWait = 0, 0, 0
-	self.from = self.body.Place("RightFist")
+	self.from = self.body.Place(ELBOW)
 	local stock = getStock(self, age > RULES.Launch - 0.15)
 	for _, at in RULES.Jerks do
 		if at <= self.last and age < RULES.At then
@@ -396,7 +402,10 @@ function KongGun.Impact(self: KongGun, at: Vector3, way: Vector3, isHit: boolean
 	local unit = if way.Magnitude > 0.1 then way.Unit else -back(self)
 	local smash = getStock(self, true).smash :: Smash.Smash
 	if isHit then
-		smash:Enemy(at, unit)
+		-- the fist runs through an enemy who stands nearer than it goes: the blow shows where it stops, never around the arm
+		local ahead = (at - self.body.root.Position):Dot(unit)
+		local further = if self.age < RULES.Length and ahead > 0 then math.min(RULES.Gap, self.body.Room()) - ahead else 0
+		smash:Enemy(at + unit * math.max(further, INSIDE) + UP * CHEST, unit)
 	else
 		smash:Wall(at, unit)
 	end
@@ -405,6 +414,24 @@ end
 -- The arm is in use: the scarf and its curls keep away from it.
 function KongGun.IsBusy(self: KongGun): boolean
 	return self.age < RULES.Length and self.hush < 0
+end
+
+-- Where it is, for the scarf: thicker where it has become a ball. Just before the blow, where it is about to shoot, so that the way is free in time.
+function KongGun.Arm(self: KongGun): Scarf.Limb
+	local place = self.body.Place
+	local shoulder, elbow, fist = place(SHOULDER), place(ELBOW), place(FIST)
+	local ball = 1 + 1.2 * smooth(BUILT, BALL, (elbow - shoulder).Magnitude)
+	if self.age > READY and self.age < RULES.At then
+		local root = self.body.root
+		fist = root.Position + UP * CHEST + root.CFrame.LookVector * (math.min(RULES.Gap, self.body.Room()) - 1.5)
+	end
+	return {
+		{ at = shoulder, half = 1 },
+		{ at = shoulder:Lerp(elbow, 0.5), half = ball },
+		{ at = elbow, half = ball },
+		{ at = elbow:Lerp(fist, 0.5), half = 1.1 },
+		{ at = fist, half = 1.4 },
+	}
 end
 
 local function events(self: KongGun, stock: Stock, eye: Vector3)
@@ -426,7 +453,7 @@ local function events(self: KongGun, stock: Stock, eye: Vector3)
 		star(self, stock, TUNING.FlightSize)
 	end
 	if passes(LEAVE) then
-		self.from = self.body.Place("RightFist")
+		self.from = self.body.Place(ELBOW)
 	end
 	if passes(RULES.At) then
 		blow(self, stock, eye)
@@ -435,7 +462,7 @@ local function events(self: KongGun, stock: Stock, eye: Vector3)
 		for i = 1, self.kit:Pick(1, 2, 2) do
 			stock.licks:Throw(Licks.Crescent, function()
 				return self.body.Place("Chest")
-			end, 1, 1, 1, i)
+			end, -1, 1, 1, i)
 		end
 	end
 end
@@ -472,10 +499,10 @@ function KongGun.Step(self: KongGun, dt: number, seen: number, eye: Vector3, rig
 			end
 			self.last = self.age
 		end
-		stock.folds:Step(dt, body.Place("RightShoulder"), body.Place("RightElbow"), body.Place("RightFist"))
+		stock.folds:Step(dt, body.Place(SHOULDER), body.Place(ELBOW), body.Place(FIST))
 		local lance = stock.lance
 		if lance then
-			lance:Step(dt, body.Place("RightFist"), eye, seen * hush)
+			lance:Step(dt, body.Place(FIST), eye, seen * hush)
 		end
 		stock.licks:Step(dt, eye, right, seen * hush)
 	end

@@ -3,10 +3,13 @@
 -- then he springs forward, flat, until the blow. Like a lunge: speeds given just before each step of the physics and
 -- nothing else, no object and no setting changed, so that the walls stay walls and there is nothing to take back. In the
 -- air it is the same: he hangs there, then flies straight.
--- How far he may go is measured before every step: an enemy, a wall or the end of the ground shortens the next one.
+-- The flight always lasts as long: its speed is the one that brings him, just when the arm shoots out, to the place where
+-- the fist lands on an enemy or on a wall, and never more than Dash. It is read again before every step, for an enemy who
+-- moves, and then changes little by little. On a slope or on stairs he follows the ground (Road).
 local Workspace = game:GetService("Workspace")
 
 local Crowd = require(script.Parent.Crowd)
+local Road = require(script.Parent.Road)
 local Special = require(script.Parent.Special)
 local World = require(script.Parent.World)
 
@@ -21,8 +24,10 @@ type Run = {
 	pace: number, -- speed along the ground at the start
 	rise: number, -- and upward
 	aim: Vector3?, -- where the camera looks, along the ground
-	way: Vector3?, -- where he springs; does not change any more
-	crosses: boolean, -- he springs in the air with nothing under him: the end of the ground does not stop him
+	road: Road.Road?, -- where he springs; does not change any more
+	speed: number, -- of the flight, studs per second
+	spring: number, -- the one that it has started with
+	slide: number, -- what is left of it once the arm is out
 }
 
 local STOP = 0.18 -- seconds to come to a stop
@@ -35,12 +40,11 @@ local STANDING = {
 	[Enum.HumanoidStateType.GettingUp] = true,
 }
 local AIRBORNE = { [Enum.HumanoidStateType.Jumping] = true, [Enum.HumanoidStateType.Freefall] = true }
-local WALL = 3 -- studs kept between the middle of the body and a wall
-local BODY = { { 0, 0.3 }, { 0, 1.1 }, { 2.2, 0.9 } } -- balls sent ahead to find it: height above the middle, radius. The small one also sees what already touches him
-local EDGE = 1.5 -- studs kept before the end of the ground
-local STRIDE = 0.75 -- studs between two looks at the ground
-local STEP = 4 -- studs: ground that much higher or lower is still a way to go
-local BELOW = 12 -- the same under somebody who is in the air
+local CHANGE = 800 -- studs per second, per second: the speed of the flight never changes faster, nor by more in one step than the spring gave
+local LEAST = 300 -- but always as fast as this: a spring of nothing, when the enemy was near, must let him follow
+local QUICK = 30 -- studs per second: an enemy who goes faster is not walking, and is not waited for where he would be
+local DRIFT = 0.4 -- studs that he still slides behind his fist when something has stopped him
+local OVER = 2 -- studs above or below the box of the blow: an avatar whose middle is there is still touched
 
 local run: Run? = nil
 
@@ -49,43 +53,23 @@ local function smooth(x: number): number
 	return x * x * (3 - 2 * x)
 end
 
-local function enemyRoom(at: Run, way: Vector3): number
+-- Studs that he may still travel before the fist lands on an enemy at the end of the flight, in `left` seconds.
+-- ahead, travelled: where he is on the road, straight and along it.
+local function enemyRoom(at: Run, road: Road.Road, ahead: number, travelled: number, left: number): number
 	local box = at.rules.Box
-	return Crowd.ahead(at.root, way, box.X / 2, box.Y / 2, Crowd.isEnemy) - at.rules.Gap
-end
-
-local function wallRoom(at: Run, way: Vector3, reach: number): number
-	local room = reach
-	for _, ball in BODY do
-		local radius = ball[2]
-		local length = reach + WALL - radius
-		local free = World.clear(at.root.Position + Vector3.yAxis * ball[1], way, length, radius)
-		if free < length then
-			room = math.min(room, free + radius - WALL)
-		end
+	local further, other = Crowd.ahead(at.root, road.way, box.X / 2, box.Y / 2, Crowd.isEnemy, function(studs: number): number
+		return Road.height(road, ahead + studs)
+	end)
+	if not other then
+		return math.huge
 	end
-	return room
-end
-
-local function legRoom(at: Run, isInAir: boolean): number
-	return World.legLength(at.humanoid, at.root) + (if isInAir then BELOW else STEP)
-end
-
--- As far as the ground goes on under him.
-local function groundRoom(at: Run, way: Vector3, reach: number, isInAir: boolean): number
-	if at.crosses then
-		return reach
+	local speed = math.clamp(other.AssemblyLinearVelocity:Dot(road.way), -QUICK, QUICK)
+	local there = Road.along(road, ahead + further + speed * left)
+	local goal = there - at.rules.Gap
+	while goal < there and math.abs(Road.at(road, goal).Y - other.Position.Y) > box.Y / 2 + OVER do
+		goal += 0.5 -- on a steep slope the blow, which goes straight ahead, would pass above him or below
 	end
-	local from, down = at.root.Position, legRoom(at, isInAir)
-	local last, ahead, far = 0, 0, reach + EDGE
-	while ahead < far do
-		ahead = math.min(ahead + STRIDE, far)
-		if not World.hasGround(from + way * ahead, STEP, down) then
-			return last - EDGE
-		end
-		last = ahead
-	end
-	return reach
+	return goal - travelled
 end
 
 local function turn(at: Run, dt: number)
@@ -111,33 +95,52 @@ local function upward(rise: number, isInAir: boolean, dt: number): number
 	return if isInAir then rise + Workspace.Gravity * dt / 2 else rise
 end
 
--- Keeps him from going faster than `pace` along the ground, and `rise` upward or downward when he is in the air.
-local function brake(at: Run, pace: number, rise: number, isInAir: boolean, dt: number)
+-- Keeps him from going faster than `most` along the ground, and `rise` upward or downward when he is in the air.
+local function brake(at: Run, most: number, rise: number, isInAir: boolean, dt: number)
 	local velocity = at.root.AssemblyLinearVelocity
-	local level = Vector3.new(velocity.X, 0, velocity.Z)
-	if level.Magnitude > pace then
-		level = if pace > 0 then level.Unit * pace else Vector3.zero
-	end
-	local up = if isInAir then upward(slowed(velocity.Y, rise), true, dt) else velocity.Y
-	at.root.AssemblyLinearVelocity = level + Vector3.yAxis * up
+	local speed = math.sqrt(velocity.X ^ 2 + velocity.Z ^ 2)
+	local slower = if speed > most then velocity * (most / speed) else velocity -- up or down a slope too
+	local up = if isInAir then upward(slowed(velocity.Y, rise), true, dt) else slower.Y
+	at.root.AssemblyLinearVelocity = Vector3.new(slower.X, up, slower.Z)
 end
 
--- seconds: how much of this step belongs to the flight.
-local function fly(at: Run, seconds: number, isInAir: boolean, dt: number)
-	local root = at.root
-	local way = at.way or World.flat(root.CFrame.LookVector)
-	if not way then
-		return
+-- What the speed of the flight becomes in this step, when it should be `goal`. The first one is the spring itself.
+local function pace(at: Run, goal: number, isFirst: boolean, dt: number): number
+	if isFirst then
+		at.spring, at.speed = goal, goal
+		return goal
 	end
-	if not at.way then
-		at.way = way
-		at.crosses = isInAir and not World.hasGround(root.Position, STEP, legRoom(at, true))
+	local most = math.min(CHANGE * dt, math.max(at.spring, LEAST * dt))
+	return at.speed + slowed(goal - at.speed, most)
+end
+
+-- seconds: how much of this step belongs to the flight; left: until the arm shoots out.
+local function fly(at: Run, seconds: number, left: number, isInAir: boolean, dt: number)
+	local root, rules, road = at.root, at.rules, at.road
+	local isFirst = road == nil
+	if not road then
+		local way = World.flat(root.CFrame.LookVector)
+		if not way then
+			return
+		end
+		road = Road.look(at.humanoid, root, way, isInAir, rules.Dash * left, rules.Gap)
+		at.road = road
 	end
-	local reach = at.rules.Dash * seconds
-	local room = math.min(enemyRoom(at, way), wallRoom(at, way, reach), groundRoom(at, way, reach, isInAir))
-	local speed = math.clamp(room, 0, reach) / dt
-	local up = if isInAir then upward(0, true, dt) else root.AssemblyLinearVelocity.Y
-	root.AssemblyLinearVelocity = way * speed + Vector3.yAxis * up
+	local seen = road :: Road.Road
+	local ahead = (root.Position - seen.from):Dot(seen.way)
+	local travelled = Road.along(seen, ahead)
+	local open = seen.open - travelled
+	local room = math.max(math.min(open, enemyRoom(at, seen, ahead, travelled, left)), 0)
+	at.speed = pace(at, math.min(room / left, rules.Dash), isFirst, dt)
+	at.slide = if room > rules.Dash * left then at.humanoid.WalkSpeed else 2 * DRIFT / rules.Stand
+	local step = math.max(math.min(at.speed * seconds, open), 0)
+	step = math.max(Road.room(seen, root.Position, travelled, step), 0)
+	local goal = Road.at(seen, travelled + step)
+	local move = seen.way * ((goal - seen.from):Dot(seen.way) - ahead) + Vector3.yAxis * (goal.Y - root.Position.Y)
+	if move.Magnitude > step then
+		move = if step > 0 then move.Unit * step else Vector3.zero
+	end
+	root.AssemblyLinearVelocity = move / dt + Vector3.yAxis * (if isInAir then upward(0, true, dt) else 0)
 end
 
 -- start: server time; an attack that is already under way goes on from there.
@@ -152,15 +155,17 @@ function Dash.start(humanoid: Humanoid, root: BasePart, rules: Special.Rules, st
 		pace = Vector3.new(velocity.X, 0, velocity.Z).Magnitude,
 		rise = math.abs(velocity.Y),
 		aim = nil,
-		way = nil,
-		crosses = false,
+		road = nil,
+		speed = 0,
+		spring = 0,
+		slide = 0,
 	}
 end
 
 -- The server started it later: he waits that much longer before he springs.
 function Dash.move(start: number, now: number)
 	local at = run
-	if at and not at.way then
+	if at and not at.road then
 		at.start, at.reached = start, math.max(now - start, 0)
 	end
 end
@@ -168,7 +173,7 @@ end
 -- look: direction of the player's own camera, every frame. He follows it until he springs.
 function Dash.aim(look: Vector3)
 	local at = run
-	if at and not at.way then
+	if at and not at.road then
 		at.aim = World.flat(look) or at.aim
 	end
 end
@@ -199,12 +204,12 @@ function Dash.step(dt: number, now: number)
 		end
 		local flight = math.min(math.min(to, rules.At) - math.max(from, rules.Launch), dt)
 		if flight > 0 then
-			fly(at, flight, isInAir, dt)
+			fly(at, flight, rules.At - math.max(from, rules.Launch), isInAir, dt)
 		elseif from < rules.Launch then
 			local left = 1 - smooth(to / STOP)
 			brake(at, at.pace * left, at.rise * left, isInAir, dt)
 		else
-			brake(at, humanoid.WalkSpeed * (1 - smooth((to - rules.At) / rules.Stand)), 0, isInAir, dt)
+			brake(at, at.slide * (1 - smooth((to - rules.At) / rules.Stand)), 0, isInAir, dt)
 		end
 	end
 	at.reached = to
@@ -214,7 +219,7 @@ end
 function Dash.stop(keepsSpeed: boolean)
 	local at = run
 	run = nil
-	if at and at.way and not keepsSpeed and at.root.Parent and not at.root.Anchored then
+	if at and at.road and not keepsSpeed and at.root.Parent and not at.root.Anchored then
 		brake(at, at.humanoid.WalkSpeed, math.huge, false, 0)
 	end
 end

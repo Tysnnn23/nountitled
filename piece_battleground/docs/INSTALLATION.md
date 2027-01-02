@@ -1,4 +1,4 @@
-# Installer la transformation dans ton jeu
+# Installer la transformation et Kong Gun dans ton jeu
 
 Compte 15 minutes. Tu n'as rien à coder : tu ouvres un fichier, tu importes deux modèles, tu colles une ligne.
 
@@ -7,9 +7,11 @@ Compte 15 minutes. Tu n'as rien à coder : tu ouvres un fichier, tu importes deu
 | `PieceBattleground_Ile_Transformation.rbxl` | ton jeu complet, avec les nouveaux scripts déjà rangés |
 | `fighter/roblox/fighter_rig.fbx` (à côté de ce dossier) | le combattant. Prends bien celui-ci, pas un ancien : il a été refait pour ce jeu |
 | `assets/transformation_fx.fbx` | la fumée, les ondes et les images des effets |
-| `assets/audio/fighter_sounds.ogg` | tous les sons dans un seul fichier : les 9 secondes, le bruit d'acier des rebonds, les coups |
+| `assets/audio/fighter_sounds.ogg` | tous les sons dans un seul fichier : les 9 secondes, le bruit d'acier des rebonds, les coups, Kong Gun |
 
 Garde ton ancien fichier `.rbxl` de côté. Le nouveau est une copie : l'île n'a pas été modifiée.
+
+**Tu avais déjà installé la version d'avant ?** Repars du nouveau `.rbxl` et refais les étapes 1 à 4. `fighter_rig.fbx` n'a pas changé, mais `transformation_fx.fbx` et `fighter_sounds.ogg` sont nouveaux : avec les anciens, Kong Gun n'a ni ses plis sur le bras, ni son bruit.
 
 ## 1. Ouvrir le jeu
 
@@ -69,7 +71,7 @@ Ne coupe pas et ne raccourcis pas le fichier : le jeu va chercher chaque bruit �
 ## 5. Tester
 
 1. Dans la liste à côté du bouton **Play**, choisis **Test**, puis clique sur **Play** (ou touche **F5**).
-2. Écris `!dummy` dans le chat : un mannequin d'entraînement apparaît devant toi (dans Studio seulement).
+2. Devant toi, à une vingtaine de pas, il y a un **mannequin à vie infinie**. Il y en a un près de chaque point d'apparition où se trouve un joueur. Il prend tous les coups, affiche les dégâts au-dessus de sa tête, puis revient à sa place. Pour un mannequin normal, avec 100 points de vie, écris `!dummy` dans le chat (dans Studio seulement).
 3. Écris `!trans` : la barre de transformation se remplit.
 4. Appuie sur **G**. Ça marche aussi en cliquant avec l'outil **Transformation** de l'inventaire, avec le bouton rond sur téléphone, ou avec la flèche du haut de la croix d'une manette.
 
@@ -81,9 +83,12 @@ Ne coupe pas et ne raccourcis pas le fichier : le jeu va chercher chaque bruit �
 - immobile, le combattant flotte : ses orteils touchent le sol un instant, avec un bruit d'acier, puis il remonte ;
 - il avance par petits bonds, penché en avant ;
 - **clic gauche** : il frappe. Quatre coups s'enchaînent si tu continues à cliquer ou si tu restes appuyé, et le dernier projette l'ennemi. Sur téléphone, touche l'écran ou le bouton avec le poing ; à la manette, **R2**. Ne garde pas l'outil **Transformation** en main : avec lui, le clic sert à arrêter la transformation ;
+- **Kong Gun** : une fois transformé, l'outil **Kong Gun** apparaît dans la barre d'inventaire. Choisis-le (touche de son numéro, clic ou doigt) : le coup part tout de suite et l'outil se range tout seul. Le bras gauche rentre dans lui-même, le combattant fonce, puis le poing part et projette un seul ennemi. Il se recharge en 6 secondes : le compteur est à côté de la barre de transformation. Sur téléphone, il y a aussi un bouton rond ; à la manette, **X**. Tu peux le lancer pendant une série de coups ;
 - une fois transformé, appuie sur **G** : un message te prévient. Appuie une deuxième fois dans les 3 secondes : la transformation s'arrête et ton avatar revient.
 
 Pour tester à deux : dans la liste à côté du bouton **Play**, choisis **Server & Clients** avec 2 joueurs, puis lance. **End Session** arrête tout.
+
+Pour enlever les mannequins à vie infinie du jeu, mets `Enabled = false` dans `Config`, à la partie `Mannequin`.
 
 Dans le jeu publié, `!trans` marche seulement pour le propriétaire du jeu. Pour l'autoriser à quelqu'un d'autre, ajoute son numéro de compte dans `Config`, à la ligne `AllowedUserIds`.
 
@@ -106,6 +111,9 @@ Dans le jeu publié, `!trans` marche seulement pour le propriétaire du jeu. Pou
 | Ton avatar reste visible et la fumée est très simple | Les modèles ne sont pas installés. Refais les étapes 2 et 3. |
 | `os manquants` dans l'Output | C'est un ancien `fighter_rig.fbx`, ou Studio a enlevé des os à l'import. Refais l'étape 2 avec le fichier livré ici, **Rig Type** sur **Custom** et **Keep Zero Influence Bones** coché, puis l'étape 3 : l'ancien combattant est remplacé tout seul. |
 | Pas de son | Vérifie le numéro dans `Config` (ligne `FileId`), et que le son appartient au même compte que le jeu. |
+| Kong Gun n'a pas de plis sur le bras, ou l'Output parle de `FX_Fold` | C'est l'ancien `transformation_fx.fbx`. Importe le nouveau (étape 2), puis relance la ligne de l'étape 3. |
+| Kong Gun est muet, mais les autres sons marchent | C'est l'ancien `fighter_sounds.ogg`. Importe le nouveau et change le numéro (étape 4). |
+| Kong Gun n'est pas dans la barre d'inventaire | Il n'apparaît qu'à la fin des 9 secondes, et repart quand la transformation s'arrête. |
 | Le clic gauche ne frappe pas | Il faut être transformé, la scène de 9 secondes terminée, et ne rien tenir en main. |
 
 ## Où sont les choses
@@ -118,9 +126,11 @@ ReplicatedStorage
     GaugeMath              les calculs de la barre
     Poses                  les positions du corps : tension, garde, attente, course, saut...
     Strikes                les positions des quatre coups du clic gauche
+    Attacks                les positions de chaque attaque spéciale : KongGun
+    Tools                  les outils donnés une fois transformé : Kong Gun
     Rig                    applique ces positions aux os du combattant et gonfle les muscles
     AvatarPose             la pose de ton avatar pendant la première seconde
-    Remotes                les trois messages entre les joueurs et le serveur
+    Remotes                les quatre messages entre les joueurs et le serveur
     Fighter, FxAssets      les deux modèles, rangés là par l'étape 3
 ServerScriptService
   Transformation           tout ce qui compte vraiment se décide ici
@@ -128,9 +138,14 @@ ServerScriptService
     TransformationService  début, fin et annulation de la transformation, effet sur les ennemis
     GaugeService           la barre de chaque joueur : elle descend, elle remonte avec les coups
     StrikeService          les coups du clic gauche : qui est touché, les dégâts, l'enchaînement
+    AttackService          les attaques spéciales : qui a le droit, le temps de recharge, le moment du coup
+    Attacks                ce que fait le coup de chacune : KongGun
+    Blows                  ce que tous les coups partagent : qui est devant, les murs, projeter
+    ToolService            donne les outils des attaques, puis les reprend
     CombatState            bloquer, faire tomber et relever un personnage
     DamageService          le seul endroit qui enlève de la vie
     Commands               !trans et !dummy
+    Mannequins             les mannequins à vie infinie
 ServerStorage
   TransformationSetup      la ligne de l'étape 3
 StarterPack
@@ -139,10 +154,11 @@ StarterPlayer > StarterPlayerScripts
   TransformationClient     ce que chaque joueur voit et entend
     Controller, View       choisissent qui est affiché transformé, et montrent le tout
     CameraRig              la caméra des 9 secondes
-    Hud                    la barre de transformation et le bouton pour téléphone
+    Hud, HudKit, Chips     la barre de transformation, le temps de recharge et les boutons pour téléphone
     NameTag                ton nom et ta vie au-dessus du combattant
     Input                  clavier, souris, manette, boutons, outil
     Series, Lunge          l'enchaînement des coups chez toi, et le petit élan vers l'avant
+    Special, Dash, Road, Crowd   Kong Gun chez toi : départ immédiat, élan vers l'ennemi, pentes et escaliers
     Sounds                 les sons
     AvatarVisibility       cache ton avatar, puis le rend
     Motion, World          vitesse du personnage, sol et murs autour de lui

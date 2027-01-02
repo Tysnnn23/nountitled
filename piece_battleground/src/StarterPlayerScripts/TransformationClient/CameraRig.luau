@@ -3,7 +3,8 @@
 -- comes back slowly, a little after the release. The player's own camera keeps running underneath, always in its normal
 -- mode: each frame its frame is put back before the control and camera scripts run (Undo), then bent towards the shot of
 -- the moment (Update). When the weights are 0 what is shown IS the player's camera: nothing to restore, no way to stay stuck.
--- A special attack of the local player adds a little to it: back while he gathers his strength, forward when he springs.
+-- A special attack of the local player adds a little to it: back while he gathers his strength, forward when he springs,
+-- and some studs aside and up, without turning, until the blow has been seen: right behind him, his own body hides it.
 -- The player attribute "CameraEffects" = false, the reduced motion setting or a headset turn the shots and shakes off.
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12,6 +13,7 @@ local Workspace = game:GetService("Workspace")
 
 local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 local Timeline = require(ReplicatedStorage:WaitForChild("Transformation").Timeline)
+local Special = require(script.Parent.Special)
 local World = require(script.Parent.World)
 
 local CameraRig = {}
@@ -32,7 +34,7 @@ export type Shot = {
 	tremor: number,
 }
 export type Scene = { root: BasePart, humanoid: Humanoid, t: number }
-export type Attack = { age: number, launch: number, look: { Back: number, Narrow: number, Forward: number, Wide: number, Return: number } }
+export type Attack = { age: number, launch: number, look: Special.Camera }
 type Lift = { humanoid: Humanoid, base: Vector3, level: number }
 type Fields = {
 	player: Player,
@@ -55,6 +57,8 @@ type Fields = {
 	lift: Lift?,
 	pull: number, -- what the attack adds: studs backward
 	wide: number, -- and degrees
+	aside: Vector3, -- and studs to the right and up, in the picture, for a camera at FAR from him
+	share: number, -- 0..1: how much of them the walls leave
 	ease: number, -- seconds left to an attack that was interrupted
 }
 export type CameraRig = typeof(setmetatable({} :: Fields, CameraRig))
@@ -70,6 +74,8 @@ local BALL = 0.45 -- radius swept to stay out of the walls
 local LIFT_START, LIFT_END = 6, 8.2
 local SPRING = 0.09 -- seconds from the strained camera of an attack to the one that follows its spring
 local EASE = 0.2 -- seconds to forget an attack that was interrupted
+local FAR = 12.5 -- studs from him: nearer, he hides as much with less, and the camera moves less aside
+local OPEN = 3 -- share per second: how fast it goes aside again once a wall is past
 local NEAR = 0.3 -- share of the distance to him that the camera may make up at most
 
 -- Curves through key points: the slope at each key never makes the value overshoot its neighbours.
@@ -172,6 +178,13 @@ function CameraRig.strain(attack: Attack): (number, number)
 	return look.Back * held - look.Forward * freed, look.Wide * freed - look.Narrow * held
 end
 
+-- How far it is aside and up, 0 to 1: it goes there while he gathers his strength, stays for the blow and comes back.
+function CameraRig.aside(attack: Attack): number
+	local age, launch, look = attack.age, attack.launch, attack.look
+	local back = launch + look.Stay
+	return smooth(0, launch, age) * (1 - smooth(back, back + look.Home, age))
+end
+
 local function yawOf(look: Vector3): number
 	return math.atan2(-look.X, -look.Z)
 end
@@ -242,6 +255,8 @@ function CameraRig.new(player: Player): CameraRig
 		lift = nil,
 		pull = 0,
 		wide = 0,
+		aside = Vector3.zero,
+		share = 1,
 		ease = 0,
 	} :: Fields, CameraRig)
 end
@@ -339,14 +354,16 @@ end
 -- The attack of the local player, as long as it runs. Interrupted, it fades from where it was.
 local function stepAttack(self: CameraRig, dt: number, attack: Attack?, camera: Camera)
 	if not isAllowed(self) or camera.CameraType == Enum.CameraType.Scriptable then
-		self.pull, self.wide, self.ease = 0, 0, 0
+		self.pull, self.wide, self.aside, self.ease = 0, 0, Vector3.zero, 0
 	elseif attack then
 		self.pull, self.wide = CameraRig.strain(attack)
+		self.aside = Vector3.new(attack.look.Aside, attack.look.Up, 0) * CameraRig.aside(attack)
 		self.ease = EASE
 	elseif self.ease > 0 then
 		local left = math.max(self.ease - dt, 0)
 		self.pull *= left / self.ease
 		self.wide *= left / self.ease
+		self.aside *= left / self.ease
 		self.ease = left
 	end
 end
@@ -359,6 +376,20 @@ local function roomFor(pull: number, frame: CFrame, zoom: number): number
 		return math.max(World.clear(frame.Position, -frame.LookVector, pull + 0.3, BALL) - 0.3, 0)
 	end
 	return math.max(pull, -NEAR * zoom)
+end
+
+-- The same aside. At once out of a wall, little by little beside it again.
+local function asideFor(self: CameraRig, dt: number, frame: CFrame, zoom: number): Vector3
+	local wanted = self.aside * math.min(zoom / FAR, 1)
+	local length = wanted.Magnitude
+	if zoom < 1 or length < 0.01 then
+		self.share = 1
+		return if zoom < 1 then Vector3.zero else wanted
+	end
+	local way = frame:VectorToWorldSpace(wanted / length)
+	local free = math.clamp((World.clear(frame.Position, way, length + 0.3, BALL) - 0.3) / length, 0, 1)
+	self.share = math.min(free, self.share + OPEN * dt)
+	return wanted * self.share
 end
 
 local function noise(self: CameraRig, seed: number, speed: number): number
@@ -409,7 +440,8 @@ function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: 
 		shake = 0
 	end
 
-	if self.pull ~= 0 or self.wide ~= 0 then
+	if self.pull ~= 0 or self.wide ~= 0 or self.aside ~= Vector3.zero then
+		frame *= CFrame.new(asideFor(self, dt, frame, self.distance))
 		frame *= CFrame.new(0, 0, roomFor(self.pull, frame, self.distance))
 		extraFov += self.wide
 	end
@@ -438,7 +470,7 @@ end
 function CameraRig.Destroy(self: CameraRig)
 	self:Undo()
 	self.scene, self.presence = nil, 0
-	self.pull, self.wide, self.ease = 0, 0, 0
+	self.pull, self.wide, self.aside, self.ease = 0, 0, Vector3.zero, 0
 	local lift = self.lift
 	self.lift = nil
 	if lift then

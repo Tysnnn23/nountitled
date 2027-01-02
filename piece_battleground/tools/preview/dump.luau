@@ -1,7 +1,8 @@
 -- Plays the real Rig.luau and Poses.luau outside Roblox and writes the place of every bone for each frame.
 --   lune run tools/preview/dump.luau <scene> <out.json> [fps] [import]
 -- scene:  transformation | avatar (0 to 1 s) | idle | walk | run | strafe | back | jump | strikes | strikes_run
---         kong_gun (from the idle) | kong_gun_run | kong_gun_hit (after the first hit) | kong_gun_stop (interrupted at the blow)
+--         kong_gun (from the idle) | kong_gun_run | kong_gun_hit, kong_gun_hit2 to 4 (after this hit of the basic attack) | kong_gun_stop (interrupted
+--         at the blow) | kong_gun_wall11, 9, 7, 5, 3 (so many studs between his middle and a wall, without a dash: he starts against it)
 --         stance (the model as it was built, then the pose Poses.Stance) | all        import: plain | turned (what the importer could do to the model)
 local fs = require("@lune/fs")
 local serde = require("@lune/serde")
@@ -120,15 +121,20 @@ local function combo(name: string, before: number, after: number, motion, skip: 
 	end
 end
 -- Kong Gun, `before` seconds after the beginning. He stops, then springs, like the real player; at the end of the dash stands somebody
--- who is thrown by the blow.        speed: of the run that it interrupts; hit: it follows the first basic hit; stop: interrupted at this age
-local function kongGun(name: string, before: number, speed: number, hit: boolean?, stop: number?)
+-- who is thrown by the blow.        speed: of the run that it interrupts; hit: it follows this basic hit; stop: interrupted at this age;
+-- wall: studs to a wall, instead of the enemy and the dash
+local function kongGun(name: string, before: number, speed: number, hit: number?, stop: number?, wall: number?)
 	local tuning = Config.Attacks.KongGun
+	local dash = if wall then 0 else tuning.Dash
 	local stand, parts = mock.avatar("Motor6D", CFrame.new(0, 3, 0) * CFrame.Angles(0, math.pi, 0))
 	parts()
 	local from: number? = nil
-	target = function(t: number)
+	rig.room = wall or math.huge
+	target = if wall then function()
+		return { Wall = box(CFrame.new(root.CFrame.X, 5, root.CFrame.Z - wall - 0.1), Vector3.new(14, 10, 0.2)) }
+	end else function(t: number)
 		local u = if stop and stop < tuning.At then 0 else math.max(t - before - tuning.At, 0)
-		local away = (from or root.CFrame.Z) - tuning.Dash * (tuning.At - tuning.Launch) - tuning.Gap - tuning.Throw * u
+		local away = (from or root.CFrame.Z) - dash * (tuning.At - tuning.Launch) - tuning.Gap - tuning.Throw * u
 		local place = CFrame.new(root.CFrame.X, 3 + math.max(tuning.Lift * u - 98 * u * u, 0), away) * CFrame.Angles(math.min(u * 12, 1.4), 0, 0) * CFrame.new(0, -3, 0)
 		local boxes = {}
 		for _, part in stand:GetChildren() do
@@ -141,9 +147,9 @@ local function kongGun(name: string, before: number, speed: number, hit: boolean
 	local first, started, stopped, struck = #frames, false, false, false
 	play(name, before + tuning.Length + tuning.Settle + 0.3, function(t)
 		local age = t - before
-		if hit and not struck and age >= -Config.Strike.Hits[1].At - 0.1 then
+		if hit and not struck and age >= -Config.Strike.Hits[hit].At - 0.1 then
 			struck = true
-			rig:Strike(1, 0)
+			rig:Strike(hit, 0)
 		end
 		if not started and age >= -1e-6 then
 			started = true
@@ -160,7 +166,7 @@ local function kongGun(name: string, before: number, speed: number, hit: boolean
 			from = root.CFrame.Z - pace * dt
 			return Vector3.new(0, 0, -pace)
 		elseif age < tuning.At then
-			return Vector3.new(0, 0, -tuning.Dash)
+			return Vector3.new(0, 0, -dash)
 		end
 		return Vector3.zero
 	end, 2 * PERIOD - 0.5)
@@ -198,8 +204,8 @@ local scenes = {
 	strikes_run = function() combo("strikes_run", 0.4, 0.8, function() return Vector3.new(0, 0, -16) end, 1) end,
 	kong_gun = function() kongGun("kong_gun", 0.2, 0) end,
 	kong_gun_run = function() kongGun("kong_gun_run", 0.2, 16) end,
-	kong_gun_hit = function() kongGun("kong_gun_hit", 0.5, 0, true) end,
-	kong_gun_stop = function() kongGun("kong_gun_stop", 0.1, 0, false, Config.Attacks.KongGun.At + 0.03) end,
+	kong_gun_hit = function() kongGun("kong_gun_hit", 0.5, 0, 1) end,
+	kong_gun_stop = function() kongGun("kong_gun_stop", 0.1, 0, nil, Config.Attacks.KongGun.At + 0.03) end,
 	all = function()
 		avatar(1)
 		transformation(1, 9)
@@ -209,6 +215,14 @@ local scenes = {
 		play("jump", 1.8, jump)
 	end,
 }
+for hit = 2, 4 do
+	local name = "kong_gun_hit" .. hit
+	scenes[name] = function() kongGun(name, 0.5, 0, hit) end
+end
+for _, room in { 11, 9, 7, 5, 3 } do
+	local name = "kong_gun_wall" .. room
+	scenes[name] = function() kongGun(name, 0.2, 0, nil, nil, room) end
+end
 assert(scenes[scene], "unknown scene " .. scene)()
 fs.writeFile(out, serde.encode("json", { fps = fps, scene = scene, frames = frames }))
 print(#frames, "frames", out, if #mock.warnings > 0 then table.concat(mock.warnings, "\n") else "")

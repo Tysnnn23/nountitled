@@ -1,11 +1,21 @@
 --!strict
--- The world without the players: what the camera must not cross and what holds a character up.
+-- The world without the players nor the training dummies: what the camera must not cross, what holds a character up and
+-- what stops him.
+local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+
+local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 
 local World = {}
 
+World.CHEST = 3.4 -- studs from the ground to the middle of the fist of an attack
+World.FIST = 1.2 -- radius of what it can meet on its way
+World.CLIMB = math.rad(50) -- steepest slope that somebody runs up: steeper, it is a wall
+
 local REFRESH = 0.5
+local GROUND = math.cos(World.CLIMB) - 0.01 -- upward part of the normal of a surface: from there on he walks on it
 local params = RaycastParams.new()
 params.FilterType = Enum.RaycastFilterType.Exclude
 params.RespectCanCollide = true
@@ -14,6 +24,7 @@ local sea = RaycastParams.new()
 sea.FilterType = Enum.RaycastFilterType.Include
 sea.IgnoreWater = false
 local SKY = 30 -- studs above a swimmer: a ray that starts inside the water does not see it
+local SOLE = 0.3 -- radius of the ball that looks for the ground: a crack between two planks is no hole
 local LADDER = Vector3.new(1.5, 3, 2.5) -- box in front of the chest and the knees
 local refreshed = -math.huge
 
@@ -26,6 +37,9 @@ local function solid(): RaycastParams -- also refreshes `sea`
 			if player.Character then
 				table.insert(characters, player.Character)
 			end
+		end
+		for _, model in CollectionService:GetTagged(Config.Aura.TargetTag) do
+			table.insert(characters, model)
 		end
 		params.FilterDescendantsInstances = characters
 		sea.FilterDescendantsInstances = { Workspace.Terrain }
@@ -40,6 +54,31 @@ function World.clear(from: Vector3, direction: Vector3, length: number, radius: 
 	end
 	local hit = Workspace:Spherecast(from, radius, direction * length, solid())
 	return if hit then math.min(hit.Distance, length) else length
+end
+
+-- Studs from a point to the first wall in this direction, math.huge when there is none so near. What can be walked on is
+-- no wall. A ray, also for what touches the point already, and a ball for what it misses: a post, the edge of a wall.
+function World.wall(from: Vector3, direction: Vector3, length: number, radius: number): number
+	if length < 0.05 then
+		return math.huge
+	end
+	local nearest = math.huge
+	local function see(hit: RaycastResult?)
+		if hit and hit.Normal.Y < GROUND then
+			nearest = math.min(nearest, math.max((hit.Position - from):Dot(direction), 0))
+		end
+	end
+	local way = direction * length
+	see(Workspace:Raycast(from, way, solid()))
+	see(Workspace:Spherecast(from, radius, way, solid()))
+	return nearest
+end
+
+-- Studs from the middle of somebody straight ahead to the wall that stops his fist, math.huge when there is none.
+function World.room(humanoid: Humanoid, root: BasePart, length: number): number
+	local way = World.flat(root.CFrame.LookVector)
+	local from = root.Position + Vector3.yAxis * (World.CHEST - World.legLength(humanoid, root))
+	return if way then World.wall(from, way, length, World.FIST) else math.huge
 end
 
 -- Ground under the feet, `length` studs below the centre, or water to swim in, or a ladder to climb: not in the air.
@@ -62,10 +101,15 @@ function World.holds(root: BasePart, length: number): boolean
 	return false
 end
 
--- There is something to stand on under this point, from `up` studs above it to `down` studs below.
-function World.hasGround(at: Vector3, up: number, down: number): boolean
+-- Height of what there is to stand on under this point, from `up` studs above it to `down` studs below; nil: nothing.
+function World.ground(at: Vector3, up: number, down: number): number?
 	local depth = up + down
-	return World.clear(at + Vector3.yAxis * up, -Vector3.yAxis, depth, 0.3) < depth
+	local free = World.clear(at + Vector3.yAxis * up, -Vector3.yAxis, depth, SOLE)
+	return if free < depth then at.Y + up - free - SOLE else nil
+end
+
+function World.hasGround(at: Vector3, up: number, down: number): boolean
+	return World.ground(at, up, down) ~= nil
 end
 
 -- Along the ground; nil when it points straight up or down.

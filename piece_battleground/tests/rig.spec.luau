@@ -471,10 +471,12 @@ do
 
 	-- the lengths of the arms: the bones of the limb keep their order and carry the whole mesh of the arm
 	play(0.3, go(0, 0))
-	local function stretched(reach: Vector3)
+	local function stretched(reach: Vector3, goal: Vector3?, along: Vector3?)
 		rig._strike = function(self)
 			for name, x in self.calm do self.pose[name] = x end
 			self.pose.RReach, self.pose.LReach = reach, reach
+			self.pose.LGoal = goal or self.pose.LGoal
+			self.pose.LArm, self.pose.LFore = along or self.pose.LArm, along or self.pose.LFore
 		end
 		rig:Transformed(0, still())
 		rig._strike = nil
@@ -503,12 +505,34 @@ do
 	for side = 1, 2 do
 		exact = math.max(exact, math.abs(long[side].upper - 1.7), math.abs(long[side].fore - 1.7), math.abs(sunk[side].upper - 0.3), math.abs(sunk[side].fore - 0.22))
 		joined = math.max(joined, long[side].joined, sunk[side].joined, math.abs(long[side].fist - normal[side].fist), math.abs(sunk[side].fist - normal[side].fist))
-		order = order and math.abs(long[side].middle - normal[side].middle - 0.35) < 0.02 and math.abs(sunk[side].middle - normal[side].middle + 0.35) < 0.02
+		order = order and math.abs(long[side].middle - normal[side].middle - 0.35) < 0.02 and math.abs(sunk[side].middle - normal[side].middle + 0.21) < 0.02
 	end
 	check("the arms take the lengths of the pose, the joints stay together", exact < 1e-3 and joined < 1e-3, string.format("%.5f, %.5f", exact, joined))
 	check("the muscles slide with them", order, string.format("%.2f of the upper arm, %.2f stretched, %.2f sunk", normal[1].middle, long[1].middle, sunk[1].middle))
-	check("a stretched arm is only a little thinner, a sunken one is a ball", long[1].thick / normal[1].thick > 0.85 and long[1].thick < normal[1].thick and sunk[1].wide / normal[1].wide > 1.4,
-		string.format("%.2f of the arm, %.2f of the fist", long[1].thick / normal[1].thick, sunk[1].wide / normal[1].wide))
+	local thinnest, ball, fists = 9, 9, 0
+	for side = 1, 2 do
+		thinnest = math.min(thinnest, long[side].thick / normal[side].thick)
+		ball = math.min(ball, sunk[side].thick / normal[side].thick)
+		fists = math.max(fists, math.abs(sunk[side].wide / normal[side].wide - 1), math.abs(long[side].wide / normal[side].wide - 1), long[side].thick / normal[side].thick - 1)
+	end
+	check("a stretched arm is only a little thinner, a sunken one is a ball, its fist keeps its size", thinnest > 0.85 and ball > 2.4 and fists < 1e-3,
+		string.format("%.2f and %.2f of the arm, %.4f", thinnest, ball, fists))
+	-- a fist that is held at a place: whatever the directions and the length of the forearm
+	local v = Vector3.new
+	local held, straight, upper, others = 0, 0, 0, 0
+	for _, goal in { v(0, 4, -11), v(1, 3, -8), v(-3, 5, -7) } do
+		for _, along in { v(0, 0, -1), v(-0.8, 0.5, 0.3) } do
+			for _, fore in { 0.5, 1.5 } do
+				local out = stretched(v(0.5, fore, 1), goal, along)
+				local p, pose = rig.points, rig.pose
+				local wrist = rig.skin.LeftHand * rig.rest.LeftHand - pose.Air
+				held = math.max(held, (wrist - goal - v(0, 0, 1.78 * rig.grown.leftFist * pose.Fists.Y)).Magnitude)
+				straight = math.max(straight, 1 - (p.LeftElbow - p.LeftShoulder).Unit:Dot((p.LeftFist - p.LeftElbow).Unit))
+				upper, others = math.max(upper, math.abs(out[2].upper - 0.5)), math.max(others, math.abs(out[1].fore - fore))
+			end
+		end
+	end
+	check("the left fist is held where the pose wants it, the forearm gives the length", held < 1e-3 and straight < 1e-6 and upper < 1e-3 and others < 1e-3, string.format("%.5f studs, %.5f", held, upper))
 
 	local camera = mock.workspace.CurrentCamera
 	camera.CFrame = CFrame.new(0, 0, 4000)

@@ -59,7 +59,7 @@ local function newSignal()
 end
 
 -- Instances ------------------------------------------------------------------------------------------------------------
-local PARENT_CLASS = { Part = "BasePart" }
+local PARENT_CLASS = { Part = "BasePart", SpawnLocation = "BasePart" }
 local IDENTITY, ZERO = roblox.CFrame.new(), Vector3.zero
 local DEFAULTS = {
 	Part = { Anchored = false, CanCollide = false, CFrame = IDENTITY, Size = Vector3.one, AssemblyLinearVelocity = ZERO, AssemblyAngularVelocity = ZERO },
@@ -69,10 +69,15 @@ local DEFAULTS = {
 		Enabled = true, LimitsEnabled = false, TwistLimitsEnabled = false, UpperAngle = 45, TwistLowerAngle = -45, TwistUpperAngle = 45, MaxFrictionTorque = 0,
 	},
 	NoCollisionConstraint = { Enabled = true },
+	SpawnLocation = { CFrame = IDENTITY, Size = Vector3.new(8, 1, 8) },
+	BillboardGui = { Size = 0, StudsOffsetWorldSpace = ZERO, AlwaysOnTop = false, LightInfluence = 1, MaxDistance = math.huge, Adornee = false },
+	TextLabel = {
+		BackgroundTransparency = 0, Position = 0, Size = 0, Font = Enum.Font.Legacy, TextScaled = false, TextColor3 = 0, TextStrokeColor3 = 0, TextStrokeTransparency = 1, Text = "Label",
+	},
 	Attachment = { CFrame = IDENTITY },
 	Humanoid = {
 		Health = 100, MaxHealth = 100, WalkSpeed = 16, JumpPower = 50, JumpHeight = 7.2, UseJumpPower = true, AutoRotate = true, PlatformStand = false,
-		Sit = false, HipHeight = 2, RequiresNeck = true, BreakJointsOnDeath = true, RigType = Enum.HumanoidRigType.R15, DisplayName = "",
+		Sit = false, HipHeight = 2, DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer, HealthDisplayType = Enum.HumanoidHealthDisplayType.DisplayWhenDamaged, RequiresNeck = true, BreakJointsOnDeath = true, RigType = Enum.HumanoidRigType.R15, DisplayName = "",
 	},
 	Player = { UserId = 0, Neutral = true },
 	HumanoidDescription = { HeadColor = 0, LeftArmColor = 0, RightArmColor = 0, TorsoColor = 0, LeftLegColor = 0, RightLegColor = 0 },
@@ -100,7 +105,7 @@ meta.__index = function(self, key)
 	if key == "Parent" then
 		return d.parent
 	end
-	if key == "Position" and d.class == "Part" then
+	if key == "Position" and (d.class == "Part" or d.class == "SpawnLocation") then
 		return d.props.CFrame.Position
 	end
 	if d.props[key] ~= nil then
@@ -388,7 +393,7 @@ end
 local INNER = { -- local tables of the modules, read at the end of each scenario: they must be empty
 	GaugeService = "gauges = gauges, lastHits = lastHits", CombatState = "locks = locks, ragdolls = ragdolls",
 	TransformationService = "sessions = sessions, lastRequest = lastRequest", Commands = "lastUse = lastUse, dummies = dummies",
-	StrikeService = "running = running, lastClick = lastClick", Blows = "victims = victims", ToolService = "given = given",
+	StrikeService = "running = running, lastClick = lastClick", Blows = "victims = victims", ToolService = "given = given", Mannequins = "posts = posts",
 	AttackService = "running = running, readyAt = readyAt, lastAsk = lastAsk",
 }
 
@@ -515,6 +520,7 @@ function Mock.world(options)
 		return nil
 	end)
 	rawset(players, "CreateHumanoidModelFromDescriptionAsync", function()
+		assert(not world.noModels, "HTTP 500")
 		return Mock.character("Rig", Vector3.new(0, 50, 0))
 	end)
 	local services = {
@@ -562,7 +568,11 @@ function Mock.world(options)
 		game = gameObject, workspace = workspace, Enum = Enum, Vector3 = Vector3, CFrame = CFrame, Color3 = roblox.Color3,
 		Instance = { new = new }, RaycastParams = { new = function() return {} end }, OverlapParams = { new = newOverlapParams },
 		warn = function(text) table.insert(world.warnings, text) end,
-		task = { delay = function(seconds, fn) table.insert(world.delayed, { at = world.now + seconds, fn = fn }) end },
+		UDim2 = roblox.UDim2,
+		task = {
+			delay = function(seconds, fn) table.insert(world.delayed, { at = world.now + seconds, fn = fn }) end,
+			spawn = function(fn, ...) fn(...) end,
+		},
 		require = function(node)
 			if not cache[node] then
 				cache[node] = { run(data[node].path, node, INNER[node.Name]) }

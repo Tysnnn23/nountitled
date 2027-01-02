@@ -75,18 +75,23 @@ Config.Attacks = {
 		Enter = 0.14, -- and this long to leave it
 		Land = 1.07, -- his toes touch the ground again
 		Dash = 80, -- studs per second, from Launch to At
-		Gap = 8, -- studs: he stops this far from an enemy, the arm does the rest
+		Gap = 11.5, -- studs: he arrives this far from an enemy or a wall just when the arm shoots out: the front of the fist at its full length
 		Box = Vector3.new(9, 10, 20),
 		Damage = 30,
-		Throw = 140, -- studs per second, straight ahead of the attacker
-		Lift = 36,
+		Throw = 125, -- studs per second, straight ahead of the attacker
+		Lift = 55,
 		RagdollTime = 2,
 		Respite = 1.5, -- seconds on his feet before the one who was thrown can be held or thrown again, whoever attacks: nobody is locked for ever
 		MaxTargets = 1, -- the nearest enemy of the box
 		MaxTravel = 34, -- studs from the place where it started: further, the blow is refused
 		HitKick = 0.7, -- bump of the camera for who gives or takes it, 0 to 1
 		Stand = 0.12, -- seconds after the blow during which he keeps facing it, arm stretched: then he walks again
-		Camera = { Back = 2, Narrow = 6, Forward = 2.6, Wide = 14, Return = 0.5 }, -- of the attacker: studs back and degrees less while the arm sinks, studs forward and degrees more at the spring, seconds from there until nothing is left
+		Camera = { -- of the attacker
+			Back = 2, Narrow = 6, -- studs back and degrees less while the arm sinks
+			Forward = 2.6, Wide = 14, Return = 0.5, -- studs forward and degrees more at the spring, seconds from there until nothing is left of them
+			Aside = 3, Up = 3, -- studs to his right (below 0: to his left) and up, little by little until the spring: his body no longer hides the fist and the enemy
+			Stay = 0.4, Home = 0.32, -- seconds after the spring during which it stays there, then to come back
+		},
 	},
 }
 
@@ -100,6 +105,18 @@ Config.Requests = { -- seconds
 
 Config.Dummy = { Max = 5, Distance = 12, Health = 100, RemoveAfter = 4 } -- training dummies of the Studio command
 
+-- Training mannequins with endless health, in front of the spawn points.
+Config.Mannequin = {
+	Enabled = true, -- false: none in the game
+	Distance = 22, -- studs from the spawn point, straight ahead of it, or the nearest free place
+	Health = 1000000, -- given back after every hit
+	Near = 250, -- studs: one stands at each spawn point that has a player this near...
+	Far = 320, -- ...until nobody is nearer than this
+	Series = 3, -- seconds without a hit before the total above its head starts again from 0
+	ReturnAfter = 2.5, -- seconds after the last hit, once on its feet, before it is back at its place
+	Depth = 60, -- studs under its place: it is brought back at once
+}
+
 Config.Command = {
 	Text = "!trans",
 	AllowedUserIds = {} :: { number }, -- besides the owner of the experience, and everybody in Studio
@@ -112,15 +129,15 @@ Config.Sound = {
 	Volume = 1, -- of everything
 	RollOffMin = 20,
 	RollOffMax = 220,
-	Volumes = { -- of each kind, multiplied by Volume
+	Volumes = { -- of each kind, multiplied by Volume. What plays at the same time adds up: after a change run tools/cut_audio.py, it stops when a sum is too loud
 		Scene = 1, -- the 9 seconds
 		Steel = 0.3, -- the steel ring each time the toes touch the ground, once transformed: it comes back every 1.47 s
 		Swing = 0.45, -- basic attack
 		Blow = 0.75, -- a hit that lands
-		LastBlow = 1, -- the last one of the series
-		Attack = 0.8, -- a special attack, from its start
-		AttackBlow = 1.15, -- a special attack that lands on somebody: the loudest of all
-		AttackWall = 0.85, -- on a wall, when nobody is hit
+		LastBlow = 0.76, -- the last one of the series, a heavier sound than the others
+		Attack = 0.65, -- a special attack, from its start
+		AttackBlow = 0.8, -- a special attack that lands on somebody: the loudest of all
+		AttackWall = 0.7, -- on a wall, when nobody is hit
 	},
 	Vary = 0.025, -- each sound is played a little higher or lower, by this share at most
 	MostAtOnce = 10, -- short sounds alive at the same time on one client; the oldest gives way

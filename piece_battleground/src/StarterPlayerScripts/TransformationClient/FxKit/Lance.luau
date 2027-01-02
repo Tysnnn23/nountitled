@@ -1,7 +1,7 @@
 --!strict
--- The mark of an arm that shoots out: a white blade along the whole way of the fist, with a crimson then a black edge on both sides, all of it pointed.
--- It lies behind the arm as the eye sees it, so the arm stays whole in front of it. It ends from its tail while the fist stands still. An eye that
--- looks along the arm has the whole blade in front of the fist: for that one it is thinner and lasts an instant.
+-- The mark of an arm that shoots out: a white blade along the whole way of the forearm, from where it was folded, with a crimson then a black edge
+-- on both sides, all of it pointed. It lies behind the arm as the eye sees it, so the arm stays whole in front of it. It ends from its tail while the
+-- fist stands still. An eye that looks along the arm has the whole blade in front of the fist: for that one it is thinner and lasts an instant.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Timeline = require(ReplicatedStorage:WaitForChild("Transformation").Timeline)
@@ -25,7 +25,7 @@ local LANES: { Lane } = {
 	{ across = 0, width = 6.4, tail = 0, lead = 3.6, color = "Smoke", glow = 0.3 },
 	{ across = 1.8, width = 2, tail = 0.4, lead = 2.2, color = "Crimson", glow = 0.1 },
 	{ across = -1.75, width = 1.8, tail = -0.6, lead = 2.6, color = "Crimson", glow = 0.1 },
-	{ across = 2.45, width = 1.9, tail = -0.9, lead = 1.2, color = "Ink", glow = 0 },
+	{ across = 2.45, width = 1.9, tail = -0.1, lead = 1.6, color = "Ink", glow = 0 },
 	{ across = -2.4, width = 2.1, tail = 0.3, lead = 1.5, color = "Ink", glow = 0 },
 }
 
@@ -40,7 +40,7 @@ function Lance.new(kit: Kit.Kit): Lance
 	return setmetatable({ kit = kit, beams = beams, from = Vector3.zero, age = math.huge } :: Fields, Lance)
 end
 
--- from: where the fist was when it left. age: seconds since then.
+-- from: where it starts, at the elbow when the fist left. age: seconds since then.
 function Lance.Start(self: Lance, from: Vector3, age: number)
 	self.from, self.age = from, age
 end

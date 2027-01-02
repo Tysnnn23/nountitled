@@ -34,6 +34,7 @@ local client = Mock.client({
 local me = client.player
 Mock.make("ModuleScript", "PlayerModule", me.PlayerScripts)
 local Input = client.module("Input")
+local World = client.module("World")
 client.run:BindToRenderStep("ControlScriptRenderstep", 100, function()
 	local humanoid = me.Character and me.Character.Humanoid
 	if humanoid and keys.isOn then
@@ -764,17 +765,15 @@ check(math.abs(heading() + 50) < 1, "he follows the camera until he springs")
 client.look = CFrame.identity
 
 -- what stands in the way
-local function spring(at, state) -- how far he goes, from -Z
-	rested(at)
-	if state then
-		humanoid:ChangeState(state)
-	end
+local function spring() -- how far he goes, from -Z: when the arm shoots out, then when he walks again
+	rested()
 	Input.attack(GUN)
 	until_(gun.Launch - 2 * FRAME)
 	local from = root.Position
+	until_(gun.At - FRAME) -- each frame moves him through the time up to the next one
+	local arrived = root.Position
 	until_(gun.At + gun.Stand)
-	humanoid:ChangeState(States.Running)
-	return from.Z - root.Position.Z
+	return from.Z - arrived.Z, from.Z - root.Position.Z
 end
 local function target(x, z, y)
 	local model = Mock.make("Model", "Dummy", client.workspace)
@@ -784,8 +783,9 @@ local function target(x, z, y)
 	return model
 end
 local enemy = target(0, -16)
-local moved = spring()
-check(math.abs(moved - (16 - gun.Gap)) < 0.3, `an enemy at 16 studs: {moved}`)
+local moved, after = spring()
+check(math.abs(moved - (16 - gun.Gap)) < 0.05 and after - moved < 0.45, `an enemy at 16 studs: {moved}, then {after - moved} more`)
+check(table.find(client.ignored, enemy) and table.find(client.ignored, body), "nobody is a wall, not even a training dummy")
 enemy:Destroy()
 enemy = target(2, -6)
 check(spring() < 0.1, "close already: he does not move")
@@ -802,7 +802,7 @@ client.tracks = { client.track(1) }
 me.Character = body
 theirs.HumanoidRootPart.CFrame = CFrame.new(0, 3, -14)
 moved = spring()
-check(math.abs(moved - (14 - gun.Gap)) < 0.3, `a player without a team is an enemy: {moved}`)
+check(math.abs(moved - (14 - gun.Gap)) < 0.05, `a player without a team is an enemy: {moved}`)
 local team = Mock.make("Team", "Rouge")
 for _, who in { me, mate } do
 	who.Team, who.Neutral = team, false
@@ -821,13 +821,14 @@ local function wall(z) -- from -Z
 		return if free < length and free >= 0 then free else nil -- a ball that touches it already does not see it
 	end
 end
-wall(-12)
-moved = spring()
-check(moved < 9.01 and moved > 8.5, `a wall at 12 studs: {moved}`)
-wall(-1.4)
-check(spring() < 0.1, "a wall right in front")
-wall(-0.9)
-check(spring() < 0.1, "a wall that touches him")
+wall(-20)
+moved, after = spring()
+check(math.abs(moved - (20 - gun.Gap)) < 0.05 and after - moved < 0.45, `a wall at 20 studs: the fist lands on it: {moved}, then {after - moved} more`)
+for _, near in { 11, 4, 1.4, 0.9, 0.2 } do
+	wall(-near)
+	moved, after = spring()
+	check(after < 0.05, `a wall at {near} studs, nearer than his arm is long: {after}`)
+end
 client.walls = nil
 client.floor = function(_, z)
 	return if z > -9 then 0 else nil
@@ -838,6 +839,209 @@ client.floor = function(_, z)
 	return if z > -9 then 0 else -3
 end
 check(math.abs(spring() - REACH) < 1.5, "a step is no cliff")
+
+-- The speed of the flight: one spring, then steady, and he is at Gap when the arm shoots out, whatever the enemy does.
+local flat = { { -60, 0 }, { 200, 0 } }
+local function heightAt(line, x) -- of the ground, x studs towards -Z
+	local best = -math.huge
+	for i = 2, #line do
+		local a, b = line[i - 1], line[i]
+		if x >= a[1] and x <= b[1] and b[1] > a[1] then
+			best = math.max(best, a[2] + (b[2] - a[2]) * (x - a[1]) / (b[1] - a[1]))
+		end
+	end
+	return best
+end
+-- line: the ground, in its true shape. how.enemy: where he stands at the spring; how.speed(seconds since the spring): of the enemy, away from
+-- us, which the client knows unless how.isHidden; how.held: share of his speed that the legs take back.
+local function flight(line, how)
+	how = how or {}
+	local dt = how.dt or FRAME
+	client.now += gun.Cooldown + 3 -- rested, without playing what lies between two of them
+	frames(0.1)
+	root.AssemblyLinearVelocity = Vector3.zero
+	client.outline = line
+	root.CFrame = CFrame.new(0, heightAt(line, 0) + 3, 0)
+	local model, foe, away, pace
+	if how.enemy then
+		model, away = target(0, 0), how.enemy
+		foe = model.HumanoidRootPart
+	end
+	local function walk(age, seconds)
+		if foe then
+			pace = if age > -dt and how.speed then how.speed(age) else 0
+			away += pace * seconds
+			foe.CFrame = CFrame.new(0, heightAt(line, away) + 3, -away)
+			foe.AssemblyLinearVelocity = Vector3.new(0, 0, if how.isHidden then 0 else -pace)
+		end
+	end
+	Input.attack(GUN)
+	local _, start = Input.attacking()
+	local out = { along = 0, fastest = 0, step = 0, off = 0, speeds = {} }
+	local last
+	while client.now - start < gun.At + gun.Stand + 0.1 do
+		walk(client.now - start + dt - gun.Launch, 0)
+		client.frame(dt)
+		walk(client.now - start - gun.Launch, dt)
+		local age = client.now - start + dt -- where the frame has brought him
+		local speed = root.AssemblyLinearVelocity * (1 - (how.held or 0))
+		root.CFrame += speed * dt
+		if age > gun.Launch + 1e-6 then
+			out.along += speed.Magnitude * dt
+			out.fastest = math.max(out.fastest, speed.Magnitude)
+			out.off = math.max(out.off, math.abs(root.Position.Y - 3 - heightAt(line, -root.Position.Z)))
+			if age < gun.At - 1e-6 then
+				if age > gun.Launch + dt then -- the flight has begun in the middle of the first step
+					out.step = math.max(out.step, if last then math.abs(speed.Magnitude - last) else 0)
+					last = speed.Magnitude
+					table.insert(out.speeds, last)
+				end
+			elseif not out.arrived then
+				out.arrived, out.far = -root.Position.Z, out.along
+				if foe then
+					walk(age - gun.Launch, gun.At - age) -- where he was at that very moment
+					out.gap = (foe.Position - root.Position).Magnitude
+					walk(age - gun.Launch, age - gun.At)
+				end
+			end
+		end
+	end
+	out.after = -root.Position.Z - out.arrived
+	if model then
+		model:Destroy()
+		client.tagged = {}
+	end
+	client.outline = nil
+	return out
+end
+local function steady(speed)
+	return function()
+		return speed
+	end
+end
+for _, dt in { 1 / 20, 1 / 30, 1 / 60, 1 / 144 } do
+	local rate = math.round(1 / dt)
+	local out = flight(flat, { dt = dt })
+	check(math.abs(out.far - REACH) < 0.02 and out.step < 1e-3 and math.abs(out.fastest - gun.Dash) < 1e-3, `{rate} images/s, nobody: {out.far} studs at Dash`)
+	for _, case in { { 14, 0 }, { 20, 0 }, { 28, 0 }, { 15, 16 }, { 23, 16 }, { 16, -16 }, { 24, -16 }, { 30, -16 } } do
+		out = flight(flat, { dt = dt, enemy = case[1], speed = steady(case[2]) })
+		check(math.abs(out.gap - gun.Gap) < 0.1, `{rate} images/s, an enemy at {case[1]} who goes at {case[2]}: {out.gap} studs when the arm shoots out`)
+		check(out.step < 0.05 and out.fastest < gun.Dash, `at one speed: {out.step}, {out.fastest}`)
+		check(out.after < 0.45, `then he stays there: {out.after}`)
+	end
+	for _, case in { { 14, 0 }, { 20, 0 }, { 15, 16 }, { 19, 16 }, { 24, -16 } } do
+		out = flight(flat, { dt = dt, enemy = case[1], speed = steady(case[2]), held = 0.04 })
+		check(math.abs(out.gap - gun.Gap) < 0.1, `{rate} images/s, the legs hold back, {case[1]}, {case[2]}: {out.gap}`)
+		out = flight(flat, { dt = dt, enemy = case[1], speed = steady(case[2]), isHidden = true })
+		check(math.abs(out.gap - gun.Gap) < 0.2 + math.abs(case[2]) * dt, `{rate} images/s, his speed is not known, {case[1]}, {case[2]}: {out.gap}`) -- seen one frame late
+	end
+	for _, case in { { 5, 0 }, { 8, 0 }, { 11.4, 0 }, { 12, -16 }, { 8, 12 } } do
+		out = flight(flat, { dt = dt, enemy = case[1], speed = steady(case[2]) })
+		check(out.arrived == 0 and out.after == 0, `{rate} images/s, near already ({case[1]}, {case[2]}): neither forward nor back: {out.arrived}`)
+	end
+	out = flight(flat, { dt = dt, enemy = 34, speed = steady(0) })
+	check(math.abs(out.far - REACH) < 0.02 and out.step < 1e-3, `too far: never more than Dash: {out.far}`)
+	-- he changes his mind in the middle of the flight
+	for _, case in { { 20, 0, 16 }, { 20, 16, 0 }, { 24, 16, -16 }, { 20, -16, 16 }, { 13, 0, 16 }, { 11, 0, 16 } } do
+		local isAbout = case[2] * case[3] < 0 -- he turns right round
+		for _, at in { 0.04, 0.1, 0.14, 0.18 } do
+			out = flight(flat, { dt = dt, enemy = case[1], speed = function(age)
+				return if age < at then case[2] else case[3]
+			end })
+			check(math.abs(out.gap - gun.Gap) < (if isAbout and at > 0.14 then 0.6 elseif isAbout then 0.3 else 0.25), `{rate} images/s, {case[1]}: {case[2]} then {case[3]} after {at} s: {out.gap}`)
+			check(out.step <= math.max(out.speeds[1], 300 * dt) + 1e-3 and out.step <= 800 * dt + 1e-3, `no step larger than the spring: {out.step}, {out.speeds[1]}`)
+		end
+	end
+end
+do -- the enemy falls in the middle of the flight: full speed again, but not at once
+	local out = flight(flat, { enemy = 16, speed = function(age)
+		if age > 0.08 then
+			client.tagged = {}
+		end
+		return 0
+	end })
+	check(out.arrived > 8 and out.step <= 800 * FRAME + 1e-3, `nobody any more: {out.arrived} studs, {out.step} studs/s in a step`)
+end
+
+-- On a slope and on stairs he goes as far as on flat ground, along his way, and stays on the ground.
+local function slope(degrees, from) -- flat, then up or down
+	local rise = math.tan(math.rad(degrees))
+	return if from then { { -60, 0 }, { from, 0 }, { 200, (200 - from) * rise } } else { { -60, -60 * rise }, { 200, 200 * rise } }
+end
+local function stairs(up, run, from)
+	local line, height = { { -60, 0 }, { from, 0 } }, 0
+	for i = 0, 29 do
+		local x = from + i * run
+		table.insert(line, { x, height + up })
+		height += up
+		table.insert(line, { x + run, height })
+	end
+	table.insert(line, { from + 200, height })
+	return line
+end
+for _, dt in { 1 / 30, 1 / 60 } do
+	for _, degrees in { 5, 15, 25, 35, 45, 50, -15, -30, -45, -50 } do
+		for _, from in { false, 1, 5, 12 } do
+			local out = flight(slope(degrees, from or nil), { dt = dt })
+			check(math.abs(out.far - REACH) < 0.15 and out.step < 4, `a slope of {degrees} degrees from {from}: {out.far} studs along it`)
+			check(out.off < 0.5 and out.fastest <= gun.Dash + 1e-3, `on the ground: {out.off} studs from it`)
+		end
+	end
+	for _, case in { { 1, 2 }, { 0.5, 1 }, { 1, 1 }, { 0.5, 2 }, { 1.5, 2 }, { -1, 2 }, { -1, 1 } } do
+		for _, from in { 1, 3.3, 9, -6.5 } do
+			local out = flight(stairs(case[1], case[2], from), { dt = dt })
+			check(math.abs(out.far - REACH) < 0.15 and out.step < 4, `stairs {case[1]} every {case[2]} from {from}: {out.far} studs along them, steps of {out.step}`)
+			check(out.off < math.abs(case[1]) + 0.05, `over the steps, not in them: {out.off}`)
+			if case[1] == 1 and case[2] == 2 and from == -6.5 then
+				check(math.abs(math.sqrt(out.arrived ^ 2 * 1.25) - REACH) < 0.6, `also as the crow flies: {out.arrived}`)
+			end
+		end
+	end
+	for _, degrees in { 52, 60, 75, 89 } do
+		local out = flight(slope(degrees, 20), { dt = dt })
+		check(out.arrived < 20 and out.arrived > 20 - gun.Gap - 0.1 and out.off < 0.1, `{degrees} degrees is a wall: {out.arrived}`)
+	end
+	-- low walls: one step is no wall, two studs are
+	for _, high in { 0.5, 1, 1.5 } do
+		for _, from in { 6.2, 10, 14.9 } do
+			local out = flight({ { -60, 0 }, { from, 0 }, { from, high }, { 200, high } }, { dt = dt })
+			check(math.abs(out.far - REACH) < 0.15, `a step of {high} at {from}: {out.far}`)
+		end
+	end
+	for _, high in { 2, 2.3, 2.8, 4, 6, 30 } do
+		for _, from in { 16.3, 17, 17.8, 19 } do
+			for _, wide in { 0.2, 1, 40 } do
+				local out = flight({ { -60, 0 }, { from, 0 }, { from, high }, { from + wide, high }, { from + wide, 0 }, { 200, 0 } }, { dt = dt })
+				check(out.arrived + out.after <= from - 2.5 and out.off < 0.01, `a wall of {high}, {wide} thick, at {from}: never through it: {out.arrived}`)
+				local wanted = if high > World.CHEST then from - gun.Gap else nil
+				check(not wanted or math.abs(out.arrived - wanted) < 0.05, `the fist lands on it: {out.arrived}, {wanted} wanted`)
+				check(high > 2.1 or out.arrived >= from - 4.1, `he goes as near as his body can: {out.arrived}`)
+			end
+		end
+	end
+end
+do
+	local hill = { { -60, 0 }, { 5, 0 }, { 20, 10 }, { 24, 10 }, { 24, 40 } } -- a house on a hill
+	local out = flight(hill)
+	local there = math.sqrt(15 ^ 2 + 10 ^ 2) + 5 + 4 - gun.Gap
+	check(math.abs(out.far - math.min(there, REACH)) < 0.3 and out.step < 1, `a wall at the top of a slope: {out.far}, {there} wanted`)
+	for _, degrees in { 15, 30, -25 } do -- an enemy further up or down, whom the flat box of the blow would not see from the foot of the slope
+		out = flight(slope(degrees, 1), { enemy = 20 })
+		check(math.abs(out.gap - gun.Gap) < 0.3, `an enemy on a slope of {degrees} degrees: {out.gap}`)
+	end
+	out = flight(slope(45, 1), { enemy = 14 })
+	check(out.gap < gun.Gap and heightAt(slope(45, 1), 14) - heightAt(slope(45, 1), out.arrived) < gun.Box.Y / 2 + 2.5, `a steep slope: near enough for the blow to touch him: {out.gap}`)
+end
+do -- something comes in his way after the spring: a door, a part that has just been loaded
+	rested()
+	Input.attack(GUN)
+	until_(gun.Launch + 0.05)
+	wall(root.Position.Z - 7)
+	local z = root.Position.Z - 7
+	until_(gun.At + gun.Stand)
+	check(root.Position.Z - z > 2.5, `never through it: {root.Position.Z - z}`)
+	client.walls = nil
+end
 
 -- in the air
 local function fly(height)

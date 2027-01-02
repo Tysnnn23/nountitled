@@ -82,7 +82,7 @@ Styles.Nova = style({ Picture = "Nova", Share = { 1, 1, 1 }, Lifetime = NumberRa
 Styles.Spikes = style({ Picture = "Spikes", Lifetime = NumberRange.new(0.25), ZOffset = -3.5 }, Styles.Nova)
 Styles.Spring = style({ Lifetime = NumberRange.new(0.17), Size = seq(0, 5, 0.3, 10, 1, 12), Rotation = NumberRange.new(-20, 20), ZOffset = -2, LockedToPart = false }, Styles.Nova) -- where he was when he springs
 Styles.Contact = style({ Lifetime = NumberRange.new(0.3), ZOffset = -2, LockedToPart = false }, Styles.Spikes)
-Styles.Clash = style({ Lifetime = NumberRange.new(0.08), Size = seq(0, 4, 0.5, 7, 1, 7.5), ZOffset = 1.5, LockedToPart = false }, Styles.Nova) -- the only one in front of the enemy
+Styles.Clash = style({ Lifetime = NumberRange.new(0.034), Size = seq(0, 4, 0.5, 6, 1, 6.5), ZOffset = 1.5, LockedToPart = false }, Styles.Nova) -- the only one in front of the enemy and of the fist: two pictures
 Styles.Halo = style({ Picture = "Glow", Share = { 1, 1, 1 }, Lifetime = NumberRange.new(0.45), Size = seq(0, 7, 0.3, 14, 1, 20), Speed = NumberRange.new(70), SpreadAngle = Vector2.new(0, 0), LightEmission = 0.7, LightInfluence = 0, Brightness = 1.8, Transparency = seq(0, 0.25, 0.5, 0.35, 1, 1), ZOffset = -4 }) -- white heart of the rays, goes away with the enemy
 -- Sharp splinters: black and gold at the start, black and crimson at the blow.
 Styles.Splinter = style({ Picture = "Shard", Share = { 0.5, 0.75, 1 }, Lifetime = NumberRange.new(0.16, 0.3), Size = seq(0, 0.8, 0.25, 3, 1, 0.6), Speed = NumberRange.new(26, 52), SpreadAngle = AROUND, Drag = 5, Orientation = Orientation.VelocityParallel, Rotation = NumberRange.new(-90), Transparency = NumberSequence.new(0), ZOffset = -0.6 }, DARK)

@@ -8,10 +8,18 @@ local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 
 local Crowd = {}
 
--- Studs from `root` to the nearest body ahead, in a corridor that is 2 * side wide and 2 * height high; math.huge when
--- nobody is there. counts: which characters are looked at; all of them when it is not given.
-function Crowd.ahead(root: BasePart, look: Vector3, side: number, height: number, counts: ((Model) -> boolean)?): number
-	local nearest = math.huge
+-- Studs from `root` to the nearest body ahead, in a corridor that is 2 * side wide and 2 * height high, and this body;
+-- math.huge when nobody is there. counts: which characters are looked at; all of them when it is not given. level: height
+-- of the middle of the corridor so many studs ahead, for one that goes up or down.
+function Crowd.ahead(
+	root: BasePart,
+	look: Vector3,
+	side: number,
+	height: number,
+	counts: ((Model) -> boolean)?,
+	level: ((number) -> number)?
+): (number, BasePart?)
+	local nearest, body = math.huge, nil :: BasePart?
 	local function see(model: Model)
 		local other = model:FindFirstChild("HumanoidRootPart")
 		if not other or other == root or not other:IsA("BasePart") or (counts and not counts(model)) then
@@ -19,8 +27,11 @@ function Crowd.ahead(root: BasePart, look: Vector3, side: number, height: number
 		end
 		local away = other.Position - root.Position
 		local ahead = away:Dot(look)
-		if ahead > 0 and ahead < nearest and math.abs(away.Y) < height and (away - look * ahead - Vector3.yAxis * away.Y).Magnitude < side then
-			nearest = ahead
+		if ahead <= 0 or ahead >= nearest or (away - look * ahead - Vector3.yAxis * away.Y).Magnitude >= side then
+			return
+		end
+		if math.abs(other.Position.Y - (if level then level(ahead) else root.Position.Y)) < height then
+			nearest, body = ahead, other
 		end
 	end
 	for _, player in Players:GetPlayers() do
@@ -33,7 +44,7 @@ function Crowd.ahead(root: BasePart, look: Vector3, side: number, height: number
 			see(model)
 		end
 	end
-	return nearest
+	return nearest, body
 end
 
 -- The rule of the server (DamageService): alive, in the world, of another team or of none, without protection.

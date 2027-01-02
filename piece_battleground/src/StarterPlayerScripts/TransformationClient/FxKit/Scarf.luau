@@ -20,6 +20,7 @@ type Mark = { at: Vector3, isLow: boolean, size: number, loose: number }
 type Knot = { mark: Mark, at: Vector3, goal: Vector3, speed: Vector3 }
 type Lump = { shape: Meshes.Shape, share: number, size: number, turn: CFrame, phase: number, at: Vector3, thick: number, wide: number, long: number, give: number } -- wide, long: as drawn now. give: 0 to 1, out of the way of an arm
 type Fields = { kit: Kit.Kit, place: (string) -> Vector3, knots: { Knot }, lumps: { Lump }, clock: number, grown: number, isKnown: boolean }
+export type Limb = { { at: Vector3, half: number } } -- places along an arm, and half of its thickness there, in studs
 export type Scarf = typeof(setmetatable({} :: Fields, Scarf))
 
 local smooth = Timeline.smooth
@@ -34,8 +35,7 @@ local SNAP = 14 -- studs: he was moved, not running
 local LOWEST = 0.35 -- studs between the floor and the smoke
 local DRAWN = 8.5 -- studs: diameter of a lump as it is drawn
 local CHANGE = 0.03 -- a lump is resized only when its size has changed by this share
-local GIVE, QUICK = 0.9, 20 -- share of its thickness that a lump gives up in front of an arm that attacks, and how fast, per second
-local ARM = 1 -- studs: half of the thickness of that arm
+local GIVE, QUICK, CALM = 0.9, 50, 20 -- share of its thickness that a lump gives up in front of an arm that attacks; how fast, per second, and how fast it comes back
 local COVER = 0.56 -- of its thickness: a lump further than this from the next one is drawn out, so that the scarf never breaks into beads
 
 local function mark(x: number, y: number, z: number, size: number, loose: number, isLow: boolean?): Mark
@@ -164,29 +164,36 @@ local function hide(lump: Lump)
 	end
 end
 
--- How much a lump hides one of these places from the eye, 0 to 1.
-local function veil(lump: Lump, eye: Vector3, arm: { Vector3 }): number
+-- How much a lump hides a part of this arm from the eye, 0 to 1.
+local function veil(lump: Lump, eye: Vector3, arm: Limb): number
 	local look = lump.at - eye
 	local far = look.Magnitude
 	if far < 0.1 then
 		return 1
 	end
 	look /= far
-	local nearest = math.huge
+	local nearest, last: Vector3? = math.huge, nil
 	for _, place in arm do
-		local to = place - eye
+		local to = place.at - eye
 		local deep = to:Dot(look)
-		if deep > far - ARM then
-			nearest = math.min(nearest, (to - look * deep).Magnitude * far / deep)
+		if deep <= far - place.half then
+			last = nil
+			continue
 		end
+		local at = to * (far / deep) - look * far -- seen on the lump, from its middle
+		local span = at - (last or at)
+		local long = span:Dot(span)
+		local close = at - span * (if long > 0 then math.clamp(at:Dot(span) / long, 0, 1) else 0)
+		nearest = math.min(nearest, close.Magnitude - place.half * 0.7)
+		last = at
 	end
-	local edge = lump.thick / 2 + ARM * 0.7
+	local edge = lump.thick / 2
 	return 1 - smooth(edge, edge + 0.9, nearest)
 end
 
--- seen: 0 to 1, how much of it there is; it swells lump after lump from the shoulders. scale: of the body. arm: places along an arm that
--- attacks; the scarf gets out of its way.
-function Scarf.Step(self: Scarf, dt: number, seen: number, scale: number, eye: Vector3, right: Vector3, arm: { Vector3 }?)
+-- seen: 0 to 1, how much of it there is; it swells lump after lump from the shoulders. scale: of the body. arm: the one that attacks; the
+-- scarf gets out of its way.
+function Scarf.Step(self: Scarf, dt: number, seen: number, scale: number, eye: Vector3, right: Vector3, arm: Limb?)
 	self.clock += dt
 	self.grown = math.min(self.grown + dt / GROW, 1)
 	stepKnots(self, dt, scale, right)
@@ -203,7 +210,8 @@ function Scarf.Step(self: Scarf, dt: number, seen: number, scale: number, eye: V
 	end
 	for _, lump in lumps do
 		if arm or lump.give > 0.01 then
-			lump.give += ((if arm then veil(lump, eye, arm) else 0) - lump.give) * (1 - math.exp(-QUICK * dt))
+			local wanted = if arm then veil(lump, eye, arm) else 0
+			lump.give += (wanted - lump.give) * (1 - math.exp(-(if wanted > lump.give then QUICK else CALM) * dt))
 			lump.thick *= 1 - GIVE * lump.give
 		end
 	end

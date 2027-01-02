@@ -32,7 +32,9 @@ export type Pose = {
 	LFore: Vector3,
 	LTwist: Vector3,
 	LShoulder: Vector3,
-	LReach: Vector3,
+	LReach: Vector3, -- its third number: how much the left fist is held at LGoal, whatever the directions and the length of the forearm
+	LGoal: Vector3, -- a place, like those of the feet: X and Y of the wrist, Z of the front of the fist
+	LHinge: Vector3, -- axis of the elbow, added to the one given by its bend: a straight arm has none
 	RFoot: Vector3, -- ball of the foot
 	RSole: Vector3, -- (heel raised, turn to the left, tilt)
 	RKnee: Vector3, -- where the knee points
@@ -66,6 +68,8 @@ local STANCE: Pose = {
 	LTwist = v(0, 0, 0),
 	LShoulder = v(0, 0, 0),
 	LReach = v(1, 1, 0),
+	LGoal = v(0, 5, -4),
+	LHinge = v(0, 0, 0),
 	RFoot = v(0.888, -0.028, -1.02),
 	RSole = v(27.05, 4.35, 5.77),
 	RKnee = v(0.4929, 0.4257, -0.7589),

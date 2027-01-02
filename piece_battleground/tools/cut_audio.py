@@ -3,8 +3,9 @@
     python3 tools/cut_audio.py transformation_clip.mp4 gameplay_clip.mp4 [picture.png]
 Every sound is a cut of the clips (levels, fades, filters, small changes of pitch); nothing is synthesised. The passages with a
 voice are in KEEP_OUT: a cut that touches one stops the script. It then decodes what it wrote and measures it: place of every
-part, peaks, joins, voices. Times of the scene are those of Timeline.luau and of the keys in Poses.luau, those of the special attacks are
-in Config.Attacks. New sounds go at the end: what was uploaded once keeps its place, to the sample.
+part, peaks, joins, voices, and the sounds that play together in the game, added with the volumes of Config.Sound: too loud, it stops.
+Times of the scene are those of Timeline.luau and of the keys in Poses.luau, those of the special attacks are in
+Config.Attacks. New sounds go at the end: what was uploaded once keeps its place, to the sample.
 Needs ffmpeg, numpy, scipy (Pillow for the picture)."""
 import os, re, subprocess, sys
 import numpy as np, scipy.signal as sg
@@ -105,6 +106,15 @@ def pressed(x, db, over=0.03):
     n = at(over) | 1
     peaks = np.abs(sg.resample_poly(x, 4, 1, axis=0)).max(1).reshape(len(x), 4).max(1)
     need = np.minimum(1, gain(-db) * peaks.max() / np.maximum(peaks, 1e-9))
+    lowest = np.lib.stride_tricks.sliding_window_view(np.pad(need, n // 2, mode="edge"), n).min(1)
+    return x * np.convolve(np.pad(lowest, n // 2, mode="edge"), np.hanning(n + 2)[1:-1] / np.hanning(n + 2).sum(), "valid")[:, None]
+
+
+def under(x, top, *points):
+    """No peak above a ceiling that moves with time, (seconds, dB under top); what is lower stays as it is."""
+    n = at(0.01) | 1
+    peaks = np.abs(sg.resample_poly(x, 4, 1, axis=0)).max(1).reshape(len(x), 4).max(1)
+    need = np.minimum(1, top * curve(len(x), *points)[:, 0] / np.maximum(peaks, 1e-9))
     lowest = np.lib.stride_tricks.sliding_window_view(np.pad(need, n // 2, mode="edge"), n).min(1)
     return x * np.convolve(np.pad(lowest, n // 2, mode="edge"), np.hanning(n + 2)[1:-1] / np.hanning(n + 2).sum(), "valid")[:, None]
 
@@ -264,6 +274,10 @@ def one_shots(v1, v2, steel):
 # ---------------------------------------------------------------- Kong Gun
 ACCENTS, LAUNCH, THROW = (0.10, 0.24, 0.36, 0.45), 0.5, 0.72  # Config.Attacks.KongGun: the arm sinks by steps, he springs, the arm shoots out
 
+# No peak of KongGun higher than this: (seconds, dB under the loudest of the flight). The clicks leave room for the basic blow that may land
+# at the same moment; from 0.02 s after THROW on the swing leaves it to the blow of the attack. Both are checked in together().
+CEILING = ((0, -6.3), (LAUNCH - 0.006, -6.3), (LAUNCH - 0.001, 0), (THROW + 0.013, 0), (THROW + 0.02, -5), (THROW + 0.05, -6), (THROW + 0.1, -6.5), (THROW + 0.25, -10), (THROW + 0.5, -25), (THROW + 0.6, -35))
+
 
 def kong_gun(v2):
     """Time 0 of KongGun = the start of the attack; of KongBlow and KongWall = the contact. Nearly all of it is the same scene of clip 2."""
@@ -300,12 +314,15 @@ def kong_gun(v2):
     put("catch", 295.70, 295.90, LAUNCH + 0.085, 3, 0.07, 0.07, treat=lambda x: high(x, 900), lead=0.08)
     climb = lambda x: low(x, 900) * curve(len(x), (0, -7), (0.17, 0)) + high(x, 900) * curve(len(x), (0, -15), (0.17, 10))
     put("jet", 296.42, 296.98, LAUNCH + 0.02, 7, 0.05, 0.25, treat=climb, shape=[(0, -3), (0.17, 2), (0.185, -15), (0.56, -20)])
-    # 0.72 s: the arm shoots out
+    # 0.72 s: the arm shoots out: a crack, then air that is torn. 0.02 s later the blow may already be there: the swing gives way to it,
+    # as loud as it can be under a ceiling that leaves the blow its place (see together)
     crack = v2.attack(309.1247, 0.01, 6000)
-    put("crack", crack - 0.0005, crack + 0.16, THROW, 17, 0.0005, 0.12, treat=lambda x: high(x, 3500), shape=[(0, 3), (0.02, 0), (0.16, -10)], lead=0.0005)
-    put("throw", crack, crack + 0.86, THROW, 9, 0.002, 0.5, treat=lambda x: high(x, 45), shape=[(0, 4), (0.12, 2), (0.25, -4), (0.5, -12), (0.86, -24)])
-    put("gust", 444.60, 445.1, THROW, 17, 0.006, 0.3, treat=lambda x: sos(x, 3, [140, 3500], "bp"), shape=[(0, 3), (0.1, 0), (0.5, -18)])
-    out["KongGun"].x = pressed(out["KongGun"].x, 2)
+    put("crack", crack - 0.0005, crack + 0.16, THROW, 27, 0.0005, 0.12, treat=lambda x: high(x, 3500), shape=[(0, 3), (0.02, 0), (0.16, -10)], lead=0.0005)
+    put("throw", crack, crack + 0.6, THROW, 20, 0.002, 0.4, treat=lambda x: high(x, 200), shape=[(0, 0), (0.05, 0), (0.6, -10)])
+    put("gust", 444.60, 445.1, THROW, 27, 0.006, 0.3, treat=lambda x: sos(x, 3, [300, 3500], "bp"), shape=[(0, 0), (0.1, 0), (0.5, -6)])
+    x, n = out["KongGun"].x, at(THROW)
+    x[:n] = pressed(x[:n], 2)
+    out["KongGun"].x = under(x, true_peak(x[:n]), *CEILING)
 
     # the blow: the crack, a fist into a body, the explosion of the clip, its long thunder while the other one flies away
     put = new("KongBlow", 1.9)
@@ -328,6 +345,71 @@ def kong_gun(v2):
     put("wall stones", 313.92, 315.17, 0.02, 3, 0.2, 0.8, treat=lambda x: low(high(x, 250), 4000, 2), shape=[(0, 0), (0.4, -3), (0.8, -11), (1.25, -20)])
     out["KongWall"].x = pressed(out["KongWall"].x, 3)
     return out
+
+
+# ---------------------------------------------------------------- what plays together in the game
+LATE, ROOF, DISTANCE = (0.015, 0.3), -0.5, 15  # seconds between the moment of a blow and its sound, from a near server to a far one; dB; studs
+
+
+def loudness(x, span):
+    """The loudest `span` seconds, in LU: the ear hears the low less than the high (ITU-R BS.1770)."""
+    for f, q, top, mid in ((1681.974, 0.70718, 10 ** 0.2, 10 ** 0.0999334), (38.13547, 0.5003270, None, None)):
+        k = np.tan(np.pi * f / SR)
+        a = np.array([1 + k / q + k * k, 2 * (k * k - 1), 1 - k / q + k * k])
+        x = sg.lfilter([top + mid * k / q + k * k, 2 * (k * k - top), top - mid * k / q + k * k] if top else a[0] * np.array([1, -2, 1]), a, x, axis=0)
+    n = at(span)
+    total = np.concatenate([[0], np.cumsum((np.pad(x, ((n, n), (0, 0))) ** 2).sum(1))])
+    return 10 * np.log10((total[n:] - total[:-n]).max() / n + 1e-12) - 0.691
+
+
+def together(made, table, text):
+    """The sounds of the Kong Gun as the game plays them: each one at the volume of Config.Sound, a little higher or lower, its blow sooner or
+    later, 15 studs from the ears. Stops when a sum goes over ROOF, or when the blow is not clearly the loudest."""
+    section = text[text.index("Config.Sound = {"):text.index("Config.Look = {")]
+    attack = text[text.index("KongGun = {"):]
+    number = lambda key, where: float(re.search(rf"\b{key} = ([\d.]+)", where)[1])
+    names = lambda key: re.findall(r'"(\w+)"', re.search(rf"\b{key} = \{{([^}}]*)\}}", section)[1])
+    volumes = section[section.index("Volumes = {"):]
+    near, far = number("RollOffMin", section), number("RollOffMax", section)
+    away = number("Volume", section) * min(near / max(DISTANCE, near), min((far - DISTANCE) / (far - near), 1) ** 2)
+    sound = lambda name, volume: made[at(table[name][0]):at(table[name][1])] * number(volume, volumes) * away
+    vary = number("Vary", section)
+    tones = lambda x: [x, speed(x, 1 - vary), speed(x, 1 + vary)]
+
+    def worst(under_it, blows, moment, step):
+        """under_it: what plays anyway, [(sound, seconds)]; then the blow, from LATE[0] to LATE[1] after its moment: each place is tried."""
+        most = (0, 0)
+        for x in blows:
+            z = np.zeros((at(moment + LATE[1]) + len(x) + 2, 2), np.float32)
+            for y, t in under_it:
+                y = y[:len(z) - at(t)]
+                z[at(t):at(t) + len(y)] += y
+            n = min(len(x), np.flatnonzero(np.abs(z).max(1) > 1e-4)[-1] + 1 - at(moment + LATE[0]))
+            x = x[:n].astype(np.float32)
+            for i in range(at(moment + LATE[0]), at(moment + LATE[1]), step):
+                both = z[i:i + n] + x
+                most = max(most, (max(both.max(), -both.min()), i / SR - moment))
+        return 20 * np.log10(max(most[0], max(np.abs(x).max() for x in blows))), most[1]
+    gun, steels = sound("KongGun", "Attack"), [sound(name, "Steel") for name in names("Steel")]
+    print(f"played together, volumes of Config.Sound, {DISTANCE} studs away ({20 * np.log10(away):.1f} dB), a blow heard {1000 * LATE[0]:.0f} to {1000 * LATE[1]:.0f} ms after its moment:")
+    found, land = {}, number("Land", attack)
+    for name, volume in (("KongBlow", "AttackBlow"), ("KongWall", "AttackWall")):
+        blows = tones(sound(name, volume))
+        found[f"KongGun and {name}"] = worst([(gun, 0)], blows, THROW, 2)
+        found[f"KongGun, {name}, the steel of his toes"] = max(worst([(gun, 0), (ring, land)], blows, THROW, 20) for ring in steels)
+    hits = [float(s) for s in re.findall(r"\{ Length = [\d.]+, At = ([\d.]+)", text)]
+    assert len(hits) == len(names("Blows")) == len(names("Swings")), "a swing and a blow for each hit"
+    for i, (when, swing, blow) in enumerate(zip(hits, names("Swings"), names("Blows"))):  # the attack may start at the very moment of a basic blow
+        found[f"basic hit {i + 1}, then KongGun"] = worst([(sound(swing, "Swing"), 0), (gun, when)], tones(sound(blow, "LastBlow" if i == len(hits) - 1 else "Blow")), when, 4)
+    for what, (peak, late) in found.items():
+        print(f"    {what:44s} {peak:+.2f} dB at most, the blow {1000 * late:.0f} ms late")
+    assert max(peak for peak, _ in found.values()) < ROOF, f"over {ROOF} dB: lower Config.Sound.Volumes, or CEILING"
+    parts = {"the arm sinks": gun[:at(LAUNCH)], "spring and flight": gun[at(LAUNCH):at(THROW)], "swing alone": gun[at(THROW):], "spring, flight, swing": gun[at(LAUNCH):], "blow": sound("KongBlow", "AttackBlow"), "on a wall": sound("KongWall", "AttackWall"), "last basic blow": sound(names("Blows")[-1], "LastBlow"), "loudest basic swing": max((sound(name, "Swing") for name in names("Swings")), key=lambda x: loudness(x, 0.1))}
+    heard = {name: (loudness(x, 0.1), loudness(x, 0.4)) for name, x in parts.items()}
+    print("loudest 0.1 s and 0.4 s: " + "; ".join("%s %.1f, %.1f LU" % (name, *two) for name, two in heard.items()))
+    for other in ("spring, flight, swing", "on a wall", "last basic blow"):
+        assert all(a > b + 1 for a, b in zip(heard["blow"], heard[other])), f"the blow is not clearly louder than: {other}"
+    assert all(a > b for a, b in zip(heard["swing alone"], heard["loudest basic swing"])), "when nobody is hit, the swing is softer than a basic one"
 
 
 # ---------------------------------------------------------------- the file
@@ -448,6 +530,7 @@ def main():
     times = [float(re.search(rf"KongGun = \{{.*?\b{key} = ([\d.]+)", text, re.S)[1]) for key in ("Launch", "At")]
     assert times == [LAUNCH, THROW], f"Config.Attacks.KongGun has other times: {times}"
     print("Config.Sound.Clips is the same")
+    together(made, table, text)
 
     print("place of each part, found by correlation in the written file:")
     worst = 0

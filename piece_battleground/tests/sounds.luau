@@ -244,7 +244,14 @@ do
 		check(settings.Clips[name][1] == clip[1] and settings.Clips[name][2] == clip[2], name .. " has not moved")
 	end
 	local volumes = settings.Volumes
-	check(volumes.AttackBlow >= volumes.LastBlow and volumes.AttackBlow > volumes.AttackWall, "the blow of an attack is the loudest")
+	check(volumes.AttackBlow > volumes.LastBlow and volumes.AttackBlow > volumes.AttackWall and volumes.AttackBlow > volumes.Attack, "the blow of an attack is the loudest")
+	-- What plays together adds up. tools/cut_audio.py has added the sounds of the file, every way they can meet, with these
+	-- volumes: -0.5 dB at most. Louder ones have to go through it again, then are written here.
+	local added = { Steel = 0.3, Swing = 0.45, Blow = 0.75, LastBlow = 0.76, Attack = 0.65, AttackBlow = 0.8, AttackWall = 0.7 }
+	for name, most in added do
+		check(volumes[name] * settings.Volume <= most, name .. " is not louder than what tools/cut_audio.py has checked")
+	end
+	check(settings.Vary <= 0.025 and settings.RollOffMin <= 20, "nor are its changes of pitch, nor its reach at full volume")
 	check(#settings.Swings == #Config.Strike.Hits and #settings.Blows == #Config.Strike.Hits, "a swing and a blow for each hit")
 	if fs.isFile(FILE) then -- an Ogg page carries the number of samples so far: the last one gives the length
 		local data = fs.readFile(FILE)

@@ -48,18 +48,22 @@ local HEEL, BALL, TOES = v(0, -0.26, 0.22), v(0, -0.26, -0.45), v(0, -0.27, -0.7
 local MOUTH = v(0.1, 5.7, -1.86)
 local FOREARM = 0.72 -- thickness of the forearm at its final size
 local FIST_LENGTH = 0.95 -- wrist to the middle of the fist
+local FIST_FRONT = 1.78 -- wrist of the left one to its front, whether the arm goes straight ahead or up to 40 degrees aside
+local SHORTEST = 0.08 -- a forearm is never shorter than this share of its length
 local SUNK = 0.35 -- an arm this short or shorter, as a share of its length, is completely rammed into itself
-local RAMMED = { Wide = 0.95, Long = 0.25, Root = 0.3 } -- what it gains then: the fist across and along the arm, the upper arm
+local ROUND = 1.6 -- what the upper arm gains in thickness then: a ball
+local SLIDE = 0.3 -- the thickest part of its muscles, in the middle, moves towards the shoulder by this share of what it loses
 local THINNING = 0.2 -- a stretched arm loses little: twice as long, it is 13 % thinner
 local STIFF = 1.3 -- from this length on, it does not lag behind the body any more: it is perfectly straight
 local LIFT: { [string]: number } = { Right = 0.0148, Left = 0.9313 } -- how much each shoulder was modelled raised, 0 to 1
 
 local SWINGS = { "RArm", "RFore", "LArm", "LFore" }
 local STRIKE_MELT, STOP_MELT = 0.08, 0.2 -- seconds: what is left of the movement before a hit, and of an attack that was interrupted
+local FARTHEST, CLOSING = 16, 100 -- studs: a wall further than this is no wall; studs per second: how fast its place can change
 local WAITING = 0.3 -- phase of the bounce, 0 to 1, at which it waits while an attack hides it, until it is time to come down
 
 -- The special attacks, by id of Config.Attacks. Seconds after the start: it covers the whole body, his toes are back on the ground.
-type Attack = { apply: (age: number, pose: Poses.Pose) -> boolean, enter: number, land: number }
+type Attack = { apply: (age: number, pose: Poses.Pose, room: number?) -> boolean, enter: number, land: number }
 local ATTACKS: { [string]: Attack } = {
 	KongGun = { apply = KongGun.apply, enter = Config.Attacks.KongGun.Enter, land = Config.Attacks.KongGun.Land },
 }
@@ -314,6 +318,8 @@ export type Rig = typeof(setmetatable(
 		present: boolean,
 		landed: number,
 		ground: CFrame,
+		room: number, -- studs from the middle of the body straight ahead to a wall, written from outside before each update; math.huge: none
+		wall: number, -- the same as the attack sees it: a wall that appears or goes away is there little by little
 		dead: boolean,
 	},
 	Rig
@@ -456,6 +462,8 @@ function Rig.new(template: Model, character: Model): Rig?
 		present = false,
 		landed = 0,
 		ground = CFrame.identity,
+		room = math.huge,
+		wall = FARTHEST,
 		dead = false,
 	}, Rig) :: any
 	self:_ground()
@@ -574,26 +582,6 @@ function Rig._swell(self: Rig, prefix: string, width: number, depth: number, shi
 	end
 end
 
--- The fist, and the ball that it becomes when the arm is rammed into it (sunk = 1). The wrist swells, and the knuckles, which share their
--- weight with the fourth bone, are drawn in by half a turn of this one about the arm: a round mass with the fist flush at its end.
-function Rig._fist(self: Rig, side: string, size: number, sunk: number)
-	local ring = self.rings[side .. "Fist"]
-	if not ring then
-		return
-	end
-	local axis, base = self.dirs[side .. "Fore"], self.skin[ring.centre]
-	local wide, long = size * (1 + RAMMED.Wide * sunk), size * (1 + RAMMED.Long * sunk)
-	for i, name in ring.names do
-		local arm = ring.arms[i]
-		local along = axis * arm:Dot(axis)
-		self.skin[name] = base * CFrame.new(along * (long - 1) + (arm - along) * (wide - 1))
-	end
-	if sunk > 0 then
-		local last = ring.names[4]
-		self.skin[last] *= CFrame.new(ring.middle) * CFrame.fromAxisAngle(axis, math.pi * sunk) * CFrame.new(-ring.middle)
-	end
-end
-
 function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vector3)
 	local rest, skin, dirs, pose, points = self.rest, self.skin, self.dirs, self.pose, self.points
 	local right = side == "Right"
@@ -601,7 +589,8 @@ function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vec
 	local fore: Vector3 = if right then pose.RFore else pose.LFore
 	local twist: Vector3 = if right then pose.RTwist else pose.LTwist
 	local reach: Vector3 = if right then pose.RReach else pose.LReach
-	lag *= 1 - smooth(1, STIFF, reach.X)
+	local hold = if right then 0 else clamp(reach.Z, 0, 1)
+	lag *= 1 - max(hold, smooth(1, STIFF, max(reach.X, reach.Y)))
 	upper = (upper.Unit + lag * 0.5).Unit
 	fore = (fore.Unit + lag).Unit
 	-- the shoulder goes up with the arm, and stays where it was modelled when the arm is as it was modelled
@@ -625,31 +614,39 @@ function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vec
 		fore = fore:Lerp((mouth - elbow).Unit, bite).Unit
 	end
 
+	local name = side .. "UpperArm"
+	local a, b = rest[side .. "LowerArm"] - rest[name], rest[side .. "Hand"] - rest[side .. "LowerArm"]
+	local grown = self.grown
+	local fist = if right then grown.rightFist * pose.Fists.X else grown.leftFist * pose.Fists.Y
+	local long = reach.Y
+	if hold > 0 then -- the whole arm lies on the line from the shoulder to the goal, and the forearm gives the length
+		local goal = pose.LGoal + pose.Air + v(0, 0, FIST_FRONT * fist) - shoulder
+		local line = goal.Unit
+		upper = upper:Lerp(line, hold).Unit
+		local far = max(goal.Magnitude - a.Magnitude * reach.X, SHORTEST * b.Magnitude)
+		local way = (fore * (b.Magnitude * long)):Lerp(line * far, hold)
+		fore, long = way.Unit, way.Magnitude / b.Magnitude
+	end
+
 	local upperTurn: CFrame
 	local foreTurn: CFrame
 	if right then
 		upperTurn = CFrame.fromAxisAngle(upper, rad(twist.X)) * swing(turn * dirs.RightArm, upper) * turn
 		foreTurn = CFrame.fromAxisAngle(fore, rad(twist.Y)) * swing(upperTurn * dirs.RightFore, fore) * upperTurn
 	else
-		local across = upper:Cross(fore)
+		local across = upper:Cross(fore) + pose.LHinge
 		upperTurn = hinge(upper, across) * hinge(dirs.LeftArm, dirs.LeftElbow):Inverse()
 		foreTurn = CFrame.fromAxisAngle(fore, rad(twist.Y)) * hinge(fore, across) * hinge(dirs.LeftFore, dirs.LeftElbow):Inverse()
 	end
-	local name = side .. "UpperArm"
-	local a, b = rest[side .. "LowerArm"] - rest[name], rest[side .. "Hand"] - rest[side .. "LowerArm"]
-	local grown = self.grown
-	local long = (a.Magnitude * reach.X + b.Magnitude * reach.Y) / (a.Magnitude + b.Magnitude)
-	local sunk = smooth(1, SUNK, long)
-	local thick = if long < 1 then 1 + RAMMED.Root * sunk else long ^ -THINNING
+	local thick = if reach.X < 1 then 1 + ROUND * smooth(1, SUNK, reach.X) else reach.X ^ -THINNING
 	thick *= if right then grown.rightArm * pose.Arms.X else grown.leftArm * pose.Arms.Y
-	local fist = if right then grown.rightFist * pose.Fists.X else grown.leftFist * pose.Fists.Y
 	skin[name] = about(shoulder, upperTurn, rest[name])
 	local elbow = shoulder + upperTurn * (a * reach.X)
 	local low = about(elbow, foreTurn, rest[side .. "LowerArm"])
-	local hand = low + foreTurn * (b * (reach.Y - 1))
+	local hand = low + foreTurn * (b * (long - 1))
 	skin[side .. "LowerArm"], skin[side .. "Hand"] = low, hand
-	self:_swell(side .. "ArmVolume", thick, thick, a * (0.5 * (reach.X - 1)))
-	self:_fist(side, fist, sunk)
+	self:_swell(side .. "ArmVolume", thick, thick, a * ((if reach.X < 1 then SLIDE else 0.5) * (reach.X - 1)))
+	self:_swell(side .. "Fist", fist, fist, Vector3.zero)
 	points[side .. "Shoulder"] = shoulder
 	points[side .. "Elbow"] = elbow
 	points[side .. "Fist"] = hand * rest[side .. "Hand"] + fore * (FIST_LENGTH * fist)
@@ -894,10 +891,11 @@ end
 function Rig._strike(self: Rig, dt: number)
 	local pose, gap, melt = self.pose, self.strikeGap, self.strikeMelt
 	local age = max(self.strikeAge, 0)
+	self.wall += clamp(clamp(self.room, 0, FARTHEST) - self.wall, -CLOSING * dt, CLOSING * dt)
 	Poses.copy(self.calm, pose)
 	if self.strike > 0 and Strikes.apply(self.strike, age, pose) then
 		self.strike = 0
-	elseif self.attack ~= "" and ATTACKS[self.attack].apply(age, pose) then
+	elseif self.attack ~= "" and ATTACKS[self.attack].apply(age, pose, self.wall) then
 		self.attack = ""
 	end
 	if self.strikeGapAge < melt then

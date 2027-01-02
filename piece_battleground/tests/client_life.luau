@@ -68,6 +68,7 @@ function Rig.new(template, character)
 	function self:Transformed(dt, motion)
 		check(not self.isGone and self.last == 9, "the last state is reached before the idle")
 		check(motion.speed == motion.speed and type(motion.grounded) == "boolean", "motion")
+		check(type(self.room) == "number" and self.room >= 0, "the room in front of him is written before")
 		self.grounded, self.speed, self.stands = motion.grounded, motion.speed, true
 		risk("Transformed")
 	end
@@ -768,10 +769,12 @@ local function gunAnswer(character, start) -- what the server writes; nil: over,
 	character:SetAttribute("AttackName", if start then GUN else nil)
 	character:SetAttribute("AttackStart", start)
 end
-local function lens() -- how far the camera is from the player's own: studs backward, studs elsewhere, degrees
+local function lens() -- how far the camera is from the player's own: studs backward, studs to the right and up, degrees
 	local slide = client.look:PointToObjectSpace(client.camera.CFrame.Position)
-	return slide.Z, math.abs(slide.X) + math.abs(slide.Y), client.camera.FieldOfView - 70
+	return slide.Z, slide * Vector3.new(1, 1, 0), client.camera.FieldOfView - 70
 end
+local ASIDE = Vector3.new(gun.Camera.Aside, gun.Camera.Up, 0)
+local AWAY = gun.Launch + gun.Camera.Stay + gun.Camera.Home -- seconds after which the camera is the player's again
 local function gunReady() -- rested, and the server too
 	gunAnswer(body, nil)
 	root.AssemblyLinearVelocity = Vector3.zero
@@ -795,6 +798,7 @@ check(Input.attack(GUN), "it starts")
 began = client.now
 local back, forward, narrow, wide, farthest = 0, 0, 0, 0, 0
 local isBack
+local aside, sideways, quickestSide = Vector3.zero, 0, 0
 quickest = 0
 for i = 1, 90 do
 	client.frame(FRAME)
@@ -807,19 +811,27 @@ for i = 1, 90 do
 		gunAnswer(body, nil)
 	end
 	local age = client.now - began
-	local slide, aside, degrees = lens()
-	check(aside < 1e-4, "straight back and forth")
+	local slide, shift, degrees = lens()
+	check((client.camera.CFrame.LookVector - client.look.LookVector).Magnitude < 1e-5, "it never turns: he still looks where he aims")
+	quickestSide = math.max(quickestSide, (shift - aside).Magnitude)
+	aside, sideways = shift, math.max(sideways, shift.Magnitude)
+	check(sideways < 1e-4 or (shift - ASIDE * (shift.Magnitude / ASIDE.Magnitude)).Magnitude < 1e-3, "aside and up, straight")
+	if age >= gun.At - FRAME and age <= gun.Launch + gun.Camera.Stay then
+		check((shift - ASIDE).Magnitude < 1e-3, `out of his back when the blow comes, and as long as the enemy flies: {shift}`)
+	end
 	if age < gun.Launch then
 		check(slide >= 0 and degrees <= 0, `back while he gathers his strength: {slide}, {degrees}`)
 	end
 	back, forward = math.max(back, slide), math.min(forward, slide)
 	narrow, wide = math.min(narrow, degrees), math.max(wide, degrees)
 	quickest = math.max(quickest, last.speed)
-	if age >= gun.Launch + gun.Camera.Return + 1e-6 then
+	if age >= AWAY + 1e-6 then
 		isBack = true
 		check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, `exactly the player's camera again {age} s after the start`)
 	end
 end
+check(sideways < ASIDE.Magnitude + 1e-3 and quickestSide < 1.6 * ASIDE.Magnitude / math.min(gun.Launch, gun.Camera.Home) * FRAME, `smoothly: {quickestSide} studs in a frame`)
+check(AWAY < gun.Length and ASIDE.Magnitude < 6, "a small move, over before he walks again")
 check(near(back, gun.Camera.Back, 0.05) and near(narrow, -gun.Camera.Narrow, 0.1), `back {back} studs, {narrow} degrees`)
 check(forward < -gun.Camera.Forward * 0.75 and wide > gun.Camera.Wide * 0.75, `then forward {forward} studs, {wide} degrees`)
 check(isBack and #heard("gun body") == 1 and #heard("gun lines") == 1 and #heard("gun voice") == 1, "the answer plays nothing again")
@@ -836,15 +848,17 @@ for _, age in { 0.3, 0.6 } do
 	while client.now - started < age - 1e-6 do
 		client.frame(FRAME)
 	end
-	local slideBefore, _, degreesBefore = lens()
-	check(math.abs(slideBefore) > 0.5, "the camera is away")
+	local slideBefore, asideBefore, degreesBefore = lens()
+	check(math.abs(slideBefore) > 0.5 and asideBefore.Magnitude > 1, "the camera is away")
 	gunAnswer(body, nil)
 	client.frame(FRAME)
 	local sound = gunSounds[#gunSounds]
 	check(#heard("gun body stops") == 1 and #heard("gun lines stop") == 1, "told once to the body and to the effects")
 	local previous = slideBefore
 	for i = 1, 14 do
-		local slide, _, degrees = lens()
+		local slide, shift, degrees = lens()
+		check(shift.Magnitude <= asideBefore.Magnitude + 1e-6 and (shift - asideBefore).Magnitude < 0.8, `nor aside: {(shift - asideBefore).Magnitude}`)
+		asideBefore = shift
 		check(math.abs(slide) <= math.abs(previous) + 1e-6 and math.abs(degrees) <= math.abs(degreesBefore) + 1e-6, "the camera only comes back")
 		check(math.abs(slide - previous) < 0.8, `without a jump: {slide - previous} studs`)
 		previous = slide
@@ -870,15 +884,55 @@ for _ = 1, 90 do
 	back = math.max(back, (lens()))
 end
 check(back < 0.46, `not through the wall behind him: {back}`)
+for _, side in { 1, -1 } do -- a wall beside the camera, 1.5 studs from it, that ends in the middle of the attack
+	gunReady()
+	local started, out = client.now, client.look.RightVector * side
+	client.walls = function(from, direction, length, radius)
+		local speed = direction:Dot(out)
+		local free = (1.5 - (from - client.look.Position):Dot(out) - radius) / math.max(speed, 1e-9)
+		return if client.now - started < 0.7 and speed > 1e-6 and free < length then math.max(free, 0) else nil
+	end
+	Input.attack(GUN)
+	local isBlocked = side * gun.Camera.Aside > 0
+	local most, later, shiftBefore = 0, 0, Vector3.zero
+	gunAnswer(body, started)
+	for _ = 1, 90 do
+		client.frame(FRAME)
+		local _, shift = lens()
+		later = math.max(later, shift.Magnitude)
+		if client.now - started < 0.7 then
+			most = math.max(most, side * shift.X)
+		end
+		check((shift - shiftBefore).Magnitude < 0.5, `nor by a jump once it is past: {(shift - shiftBefore).Magnitude}`)
+		shiftBefore = shift
+	end
+	check(most < 1.5 - 0.45 and (not isBlocked or most > 0.3), `not through the wall beside him: {most}`)
+	check(later > ASIDE.Magnitude * 0.7, `but aside all the same where there is none, or once it is past: {later}`)
+	gunAnswer(body, nil)
+end
 client.walls = nil
 gunReady()
 local wasLook, wasFocus = client.look, client.focus
 client.look, client.focus = CFrame.new(0, 5, 0), CFrame.new(0, 5, -0.5)
 Input.attack(GUN)
+gunAnswer(body, client.now)
 for _ = 1, 90 do
 	client.frame(FRAME)
-	check(near((lens()), 0, 1e-6), "first person: the eye stays in the head")
+	check((client.camera.CFrame.Position - client.look.Position).Magnitude < 1e-6, "first person: the eye stays in the head")
 end
+gunAnswer(body, nil)
+gunReady() -- near him, less is enough to see past him
+client.look = CFrame.lookAt(client.focus.Position + Vector3.new(0, 1, 4), client.focus.Position)
+Input.attack(GUN)
+gunAnswer(body, client.now)
+sideways = 0
+for _ = 1, 90 do
+	client.frame(FRAME)
+	local _, shift = lens()
+	sideways = math.max(sideways, shift.Magnitude)
+end
+check(near(sideways, ASIDE.Magnitude * math.sqrt(17) / 12.5, 1e-3), `and less aside from near: {sideways}`)
+gunAnswer(body, nil)
 client.look, client.focus = wasLook, wasFocus
 for _, refuse in { function(isOn)
 	me:SetAttribute("CameraEffects", if isOn then false else nil)
@@ -979,6 +1033,88 @@ seen = heard("gun body")
 check(#seen == 1 and seen[1].age > 0.6 and seen[1].age < 0.66, `who was not there when it started: {seen[1] and seen[1].age}`)
 frames(1)
 gunAnswer(his, nil)
+
+-- what stands in front of him, for his fist: for every fighter, as long as his arm may be long, and asked to the world only then
+do
+	local rays = 0
+	local function front(distance, who) -- a wall that far in front of who
+		client.walls = function(from, direction, length, radius)
+			if math.abs(direction.Y) > 0.01 then
+				return nil
+			end
+			rays += 1
+			local look = who.HumanoidRootPart.CFrame.LookVector
+			local speed = direction:Dot(look)
+			local free = (distance - (from - who.HumanoidRootPart.Position):Dot(look)) / math.max(speed, 1e-9) - radius
+			return if speed > 0.5 and free >= 0 and free < length then free else nil
+		end
+	end
+	for _, who in { body, his } do
+		if who == body then
+			begin() -- `last` is the body made last
+			gunReady()
+		else
+			stop(rival)
+			frames(5)
+			start(rival, 20)
+		end
+		frames(1)
+		front(9, who)
+		rays = 0
+		frames(0.3)
+		check(rays == 0 and last.room == math.huge, "nothing is asked and nothing stops him without an attack")
+		if who == body then
+			check(Input.attack(GUN), "it starts")
+			gunAnswer(body, client.now)
+		else
+			gunAnswer(his, client.now)
+		end
+		local first, least, most = client.now, math.huge, 0
+		while client.now - first < gun.Length + gun.Settle - 2 * FRAME do
+			client.frame(FRAME)
+			if client.now - first > gun.Length then
+				gunAnswer(who, nil)
+			end
+			if client.now - first > 2 * FRAME then
+				least, most = math.min(least, last.room), math.max(most, last.room)
+			end
+		end
+		check(near(least, 9, 1e-3) and near(most, 9, 1e-3), `{who.Name}: a wall 9 studs in front of his middle, until the arm is as before: {least} to {most}`)
+		frames(0.1)
+		check(last.room == math.huge, "then none again")
+		client.walls = nil
+		client.now += gun.Cooldown
+		if who == body then
+			Input.attack(GUN)
+		end
+		gunAnswer(who, client.now)
+		frames(0.5)
+		check(last.room == math.huge, "no wall")
+		gunAnswer(who, nil)
+		frames(1)
+	end
+end
+
+-- up a slope at the speed of the spring: no jump for the body, unless he does leave the ground
+begin()
+gunReady()
+for _, isAttack in { false, true } do
+	if isAttack then
+		Input.attack(GUN)
+		gunAnswer(body, client.now)
+	end
+	for _ = 1, 20 do
+		root.AssemblyLinearVelocity = Vector3.new(0, 45, -65)
+		client.frame(FRAME)
+	end
+	check(last.grounded == isAttack, "on a slope he keeps his feet on the ground during an attack")
+end
+client.ground = false
+frames(0.3)
+check(not last.grounded, "in the air he is in the air, attack or not")
+client.ground, root.AssemblyLinearVelocity = true, Vector3.zero
+gunAnswer(body, nil)
+frames(1)
 
 -- its blow
 local function gunBlow(...)

@@ -5,7 +5,7 @@
 #   tools/preview/preview.sh movie <scene> <out.mp4> [options of render.py]     e.g. --view "-25,5" --cell 540
 #
 # Scenes: all (the 9 seconds, idle, walk, run, jump), transformation, avatar, idle, walk, run, strafe, back, jump, strikes, strikes_run, stance,
-#         kong_gun, kong_gun_run, kong_gun_hit, kong_gun_stop.
+#         kong_gun, kong_gun_run, kong_gun_hit (also hit2 to hit4), kong_gun_stop, kong_gun_wall11, wall9, wall7, wall5, wall3.
 # Needs lune, python with bpy and Pillow, and ffmpeg for a movie.
 # Can be set: TOOLS (folder of lune), PYTHON, FIGHTER_BLEND, FIGHTER_SKELETON, FPS (30), IMPORT (plain or turned), JOBS (2), CORES per job (2).
 set -e

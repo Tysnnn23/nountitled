@@ -126,8 +126,8 @@ Licks.Tail = { -- smoke that streams back from his shoulders and hips: X outward
 	{ picture = "Whip", width = 1.7, life = 0.2, path = { v(2.2, -0.2, -1), v(3.8, -0.8, 0.6), v(3.8, 0.4, 2.6), v(4.2, -0.4, 5.4) } },
 	{ picture = "Shard", width = 1, life = 0.18, path = { v(2.4, 0.8, -1), v(4.2, 0.4, 0.8), v(4, 1.6, 3), v(4.8, 1.2, 5) } },
 } :: { Lick }
-Licks.Crescent = { -- the loop that the blow leaves under him: a white sickle that faces the eye, below the knees, then a thin one. They end on
-	-- the side of his right arm: by then its fist is low on the other side
+Licks.Crescent = { -- the loop that the blow leaves under him: a white sickle that faces the eye, below the knees, then a thin one. Thrown on
+	-- the side of the arm that has struck: its fist is low on the other side by then, and stays free
 	{ picture = "Shard", width = 4.4, life = 0.4, path = { v(-2.9, -3.4, 0.4), v(-0.8, -5, 1), v(4.6, -5.4, 1), v(5.8, -0.2, 0.4) } },
 	{ picture = "Whip", width = 2.6, life = 0.34, path = { v(-1.6, -3.9, -0.6), v(1, -5.2, -0.2), v(5.8, -4.6, 0), v(6.8, 0.8, -0.4) } },
 } :: { Lick }

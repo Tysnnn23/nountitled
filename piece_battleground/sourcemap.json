@@ -1,0 +1,671 @@
+{
+ "name": "PieceBattleground",
+ "className": "DataModel",
+ "children": [
+  {
+   "name": "ReplicatedStorage",
+   "className": "ReplicatedStorage",
+   "children": [
+    {
+     "name": "Transformation",
+     "className": "Folder",
+     "children": [
+      {
+       "name": "Attacks",
+       "className": "Folder",
+       "children": [
+        {
+         "name": "KongGun",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/ReplicatedStorage/Transformation/Attacks/KongGun.luau"
+         ],
+         "children": []
+        }
+       ]
+      },
+      {
+       "name": "AvatarPose",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ReplicatedStorage/Transformation/AvatarPose.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Config",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ReplicatedStorage/Transformation/Config.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "GaugeMath",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ReplicatedStorage/Transformation/GaugeMath.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Poses",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ReplicatedStorage/Transformation/Poses.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Remotes",
+       "className": "Folder",
+       "children": [
+        {
+         "name": "AttackImpact",
+         "className": "RemoteEvent",
+         "filePaths": [
+          "src/ReplicatedStorage/Transformation/Remotes/AttackImpact.remote"
+         ],
+         "children": []
+        },
+        {
+         "name": "Impact",
+         "className": "RemoteEvent",
+         "filePaths": [
+          "src/ReplicatedStorage/Transformation/Remotes/Impact.remote"
+         ],
+         "children": []
+        },
+        {
+         "name": "Notice",
+         "className": "RemoteEvent",
+         "filePaths": [
+          "src/ReplicatedStorage/Transformation/Remotes/Notice.remote"
+         ],
+         "children": []
+        },
+        {
+         "name": "Request",
+         "className": "RemoteEvent",
+         "filePaths": [
+          "src/ReplicatedStorage/Transformation/Remotes/Request.remote"
+         ],
+         "children": []
+        }
+       ]
+      },
+      {
+       "name": "Rig",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ReplicatedStorage/Transformation/Rig.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Strikes",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ReplicatedStorage/Transformation/Strikes.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Timeline",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ReplicatedStorage/Transformation/Timeline.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Tools",
+       "className": "Folder",
+       "children": [
+        {
+         "name": "Kong Gun",
+         "className": "Tool",
+         "children": [
+          {
+           "name": "Use",
+           "className": "LocalScript",
+           "filePaths": [
+            "src/ReplicatedStorage/Transformation/Tools/Kong Gun.tool/Use.client.luau"
+           ],
+           "children": []
+          }
+         ],
+         "filePaths": [
+          "src/ReplicatedStorage/Transformation/Tools/Kong Gun.tool/init.meta.json"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ServerScriptService",
+   "className": "ServerScriptService",
+   "children": [
+    {
+     "name": "Transformation",
+     "className": "Folder",
+     "children": [
+      {
+       "name": "AttackService",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/AttackService.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Attacks",
+       "className": "Folder",
+       "children": [
+        {
+         "name": "KongGun",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/ServerScriptService/Transformation/Attacks/KongGun.luau"
+         ],
+         "children": []
+        }
+       ]
+      },
+      {
+       "name": "Blows",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/Blows.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "CombatState",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/CombatState.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Commands",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/Commands.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "DamageService",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/DamageService.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "GaugeService",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/GaugeService.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Main",
+       "className": "Script",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/Main.server.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "Mannequins",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/Mannequins.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "StrikeService",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/StrikeService.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "ToolService",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/ToolService.luau"
+       ],
+       "children": []
+      },
+      {
+       "name": "TransformationService",
+       "className": "ModuleScript",
+       "filePaths": [
+        "src/ServerScriptService/Transformation/TransformationService.luau"
+       ],
+       "children": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ServerStorage",
+   "className": "ServerStorage",
+   "children": [
+    {
+     "name": "TransformationSetup",
+     "className": "ModuleScript",
+     "filePaths": [
+      "src/ServerStorage/TransformationSetup.luau"
+     ],
+     "children": []
+    }
+   ]
+  },
+  {
+   "name": "StarterPack",
+   "className": "StarterPack",
+   "children": [
+    {
+     "name": "Transformation",
+     "className": "Tool",
+     "children": [
+      {
+       "name": "Use",
+       "className": "LocalScript",
+       "filePaths": [
+        "src/StarterPack/Transformation.tool/Use.client.luau"
+       ],
+       "children": []
+      }
+     ],
+     "filePaths": [
+      "src/StarterPack/Transformation.tool/init.meta.json"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "StarterPlayer",
+   "className": "StarterPlayer",
+   "children": [
+    {
+     "name": "StarterPlayerScripts",
+     "className": "StarterPlayerScripts",
+     "children": [
+      {
+       "name": "TransformationClient",
+       "className": "LocalScript",
+       "children": [
+        {
+         "name": "AvatarVisibility",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/AvatarVisibility.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "CameraRig",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/CameraRig.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Chips",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Chips.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Controller",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Controller.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Crowd",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Crowd.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Dash",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Dash.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Fx",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Fx.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "FxKit",
+         "className": "Folder",
+         "children": [
+          {
+           "name": "Breeze",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Breeze.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Cloud",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Cloud.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Coating",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Coating.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Debris",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Debris.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Folds",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Folds.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Ground",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Ground.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Hit",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Hit.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Hoops",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Hoops.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Kit",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Kit.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "KongGun",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/KongGun.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Lance",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Lance.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Licks",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Licks.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Mass",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Mass.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Meshes",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Meshes.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Rays",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Rays.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Rest",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Rest.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Scarf",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Scarf.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Show",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Show.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Slash",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Slash.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Smash",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Smash.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Styles",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Styles.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Textures",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Textures.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Touch",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Touch.luau"
+           ],
+           "children": []
+          },
+          {
+           "name": "Wave",
+           "className": "ModuleScript",
+           "filePaths": [
+            "src/StarterPlayerScripts/TransformationClient/FxKit/Wave.luau"
+           ],
+           "children": []
+          }
+         ]
+        },
+        {
+         "name": "Hud",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Hud.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "HudKit",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/HudKit.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Input",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Input.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Lunge",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Lunge.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Motion",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Motion.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "NameTag",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/NameTag.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Road",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Road.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Series",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Series.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Sounds",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Sounds.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "Special",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/Special.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "View",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/View.luau"
+         ],
+         "children": []
+        },
+        {
+         "name": "World",
+         "className": "ModuleScript",
+         "filePaths": [
+          "src/StarterPlayerScripts/TransformationClient/World.luau"
+         ],
+         "children": []
+        }
+       ],
+       "filePaths": [
+        "src/StarterPlayerScripts/TransformationClient/init.client.luau"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

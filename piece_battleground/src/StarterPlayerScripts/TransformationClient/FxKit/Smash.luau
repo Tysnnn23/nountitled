@@ -3,6 +3,7 @@
 -- crimson splinters, then a tunnel of blue and white rays that goes away with him. On a wall: a ring that lies on it, dust, a few cracks and stones.
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Transformation")
 local Config = require(Shared.Config)
@@ -40,14 +41,15 @@ type Fields = {
 }
 export type Smash = typeof(setmetatable({} :: Fields, Smash))
 
-local TUNING = Config.Effects.KongGun
+local RULES, TUNING = Config.Attacks.KongGun, Config.Effects.KongGun
 local TAU = 2 * math.pi
 local UP = Vector3.yAxis
 local smooth = Timeline.smooth
 local STONE_LIFE = 0.9 -- seconds
 local OPEN, CLOSE = 0.08, 0.5 -- seconds: the cracks open, then fade
 local LENS_FROM, LENS_TO = 5, 10 -- studs from the eye: no stone in the face of the player
-local SIZES = { 5, 9 } -- studs: of the cracks, as far as the wall is flat and large enough
+local SIZES = { 5, 9, 13, 18 } -- studs: of the cracks, as far as the wall is flat and large enough. He is 9 tall: on a large wall they are seen around him
+local SIDES = 8 -- places around them where the wall is measured
 local DRIFT = TUNING.TunnelLength / TUNING.TunnelTime -- studs per second
 
 local HAZE: Rays.Look = { picture = "Glow", color = "Deep", wide = 5.5, foot = 1, tip = 0.3, clear = 0, glow = 0.3, rush = 3 }
@@ -55,8 +57,8 @@ local BLUE: Rays.Look = { picture = "Shard", color = "Azure", wide = 3.4, foot =
 local PALE: Rays.Look = { picture = "Glow", color = "Wind", wide = 4, foot = 1, tip = 0.3, clear = 0, glow = 0.5, rush = 3 }
 local SOFT = { HAZE, BLUE, PALE }
 local LINE: Rays.Look = { picture = "White", color = "Smoke", wide = 0.22, foot = 1, tip = 0.3, clear = 0, glow = 0.5, rush = 2.4 }
-local CHEST, INSIDE = 1.2, 1.5 -- studs: the fist comes down on his chest and goes through
-local BEFORE = 9 -- studs: the rays start that far before the place of the blow, beside the one who gave it
+local BEYOND = 0.5 -- studs: everything starts this far past the front of the fist, which stays whole in front of it
+local CONE = Vector2.new(75, 75) -- degrees: the splinters leave with the enemy, never towards the one who gave the blow
 local THORN: Rays.Look = { picture = "Shard", color = "Smoke", wide = 1, foot = 1, tip = 1, clear = 0, glow = 0.4, rush = 1.8 }
 
 function Smash.new(kit: Kit.Kit, ground: Ground.Ground, rays: Rays.Rays, hoops: Hoops.Hoops): Smash
@@ -81,6 +83,8 @@ function Smash.new(kit: Kit.Kit, ground: Ground.Ground, rays: Rays.Rays, hoops: 
 	end
 	local star, clash, halo = kit:Source(spot, "Contact"), kit:Source(spot, "Clash"), kit:Source(spot, "Halo", Enum.NormalId.Front)
 	star.emitter.Size = Styles.sized(star.emitter.Size, TUNING.HitStarSize)
+	local dark, red = kit:Source(spot, "Splinter", Enum.NormalId.Front), kit:Source(spot, "Sliver", Enum.NormalId.Front)
+	dark.emitter.SpreadAngle, red.emitter.SpreadAngle = CONE, CONE
 	halo.emitter.Speed, halo.emitter.Lifetime = NumberRange.new(DRIFT), NumberRange.new(TUNING.TunnelTime * 0.9)
 	return setmetatable({
 		kit = kit,
@@ -91,8 +95,8 @@ function Smash.new(kit: Kit.Kit, ground: Ground.Ground, rays: Rays.Rays, hoops: 
 		star = star,
 		clash = clash,
 		halo = halo,
-		dark = kit:Source(spot, "Splinter", Enum.NormalId.Front),
-		red = kit:Source(spot, "Sliver", Enum.NormalId.Front),
+		dark = dark,
+		red = red,
 		grit = kit:Source(spot, "Grit", Enum.NormalId.Front),
 		crack = crack,
 		decal = decal,
@@ -103,17 +107,19 @@ function Smash.new(kit: Kit.Kit, ground: Ground.Ground, rays: Rays.Rays, hoops: 
 	} :: Fields, Smash)
 end
 
--- From a place beside the way, this many studs out, to the end of the tunnel.
-local function aimed(way: Vector3, out: Vector3, wide: number): Vector3
-	return (way * TUNING.TunnelLength - out * (wide * 0.82)).Unit
+-- From a place beside the path, this many studs out, to the end of the tunnel.
+local function aimed(path: Vector3, out: Vector3, wide: number): Vector3
+	return (path * TUNING.TunnelLength - out * (wide * 0.82)).Unit
 end
 
--- at: on him, where the server measures: at his waist, on the side of the attacker. way: where he goes, a unit.
+-- at: where the front of the fist stops. way: where the enemy goes, a unit. Nothing of it comes before this place, where the attacker is.
 function Smash.Enemy(self: Smash, at: Vector3, way: Vector3)
 	local kit, rays, random = self.kit, self.rays, self.kit.random
 	self.age = 0
-	at += UP * CHEST + way * INSIDE
-	self.spot.WorldCFrame = CFrame.lookAt(at, at + way, if math.abs(way.Y) < 0.95 then UP else Vector3.zAxis)
+	at += way * BEYOND
+	-- the tunnel follows the one who is thrown: where he is half-way through its life
+	local path = (way * RULES.Throw + UP * (RULES.Lift - Workspace.Gravity * TUNING.TunnelTime / 4)).Unit
+	self.spot.WorldCFrame = CFrame.lookAt(at, at + path, if math.abs(path.Y) < 0.95 then UP else Vector3.zAxis)
 	if not GuiService.ReducedMotionEnabled then
 		kit:Emit(self.star, 1)
 		kit:Emit(self.clash, 1)
@@ -122,38 +128,40 @@ function Smash.Enemy(self: Smash, at: Vector3, way: Vector3)
 	kit:Burst(self.dark, 12)
 	kit:Burst(self.red, 12)
 	self.hoops:Throw(at, way, 2.5, TUNING.HitRingSize, 0.3, 0, Kit.colors.Smoke)
-	self.hoops:Throw(at + way * 3, way, 2, TUNING.HitRingSize * 0.75, TUNING.TunnelTime, 0.25, Kit.colors.Azure, way * (TUNING.TunnelLength * 0.7))
-	-- the tunnel: soft blue light, then thin white lines by pairs, all around the way he goes. It closes far away, so that from behind the
+	self.hoops:Throw(at + way * 3, way, 2, TUNING.HitRingSize * 0.75, TUNING.TunnelTime, 0.25, Kit.colors.Azure, path * (TUNING.TunnelLength * 0.7))
+	-- the tunnel: soft blue light, then thin white lines by pairs, all around the path he takes. It closes far away, so that from behind the
 	-- attacker its lines stand around the one who leaves like the rays of a star
-	local across = Meshes.across(Vector3.zero, way, 0)
+	local across = Meshes.across(Vector3.zero, way, 0) -- they all start from the wall of air that the fist has hit
 	local function around(share: number): Vector3 -- 0 to 1: from one side to the other, over the top; the ground would hide the rest
 		local out = across * Ground.flat(share * TAU)
 		return if out.Y < -0.3 then out * Vector3.new(-1, -1, -1) else out
 	end
 	local soft, thin = kit:Pick(7, 11, 16), kit:Pick(2, 4, 7)
 	for i = 1, soft do
-		local out, wide = around((i + random:NextNumber(-0.3, 0.3)) / soft), random:NextNumber(6, 10)
-		rays:Throw(SOFT[i % #SOFT + 1], at + out * wide, aimed(way, out, wide), -BEFORE, TUNING.TunnelLength * random:NextNumber(0.8, 1), random:NextNumber(26, 36), TUNING.TunnelTime * random:NextNumber(0.8, 1), random:NextNumber(0, 0.02))
+		local out, wide = around((i + random:NextNumber(-0.3, 0.3)) / soft), random:NextNumber(8, 13)
+		rays:Throw(SOFT[i % #SOFT + 1], at + out * wide, aimed(path, out, wide), 0, TUNING.TunnelLength * random:NextNumber(0.8, 1), random:NextNumber(26, 36), TUNING.TunnelTime * random:NextNumber(0.8, 1), random:NextNumber(0, 0.02))
 	end
 	for i = 1, thin do
 		local out = around((i + random:NextNumber(-0.4, 0.4)) / thin)
-		local side, from, wait = way:Cross(out) * 0.4, random:NextNumber(-BEFORE, 2), random:NextNumber(0, 0.12)
-		local wide, long = random:NextNumber(4.5, 9.5), random:NextNumber(7, 13)
-		local start, aim = at + out * wide, aimed(way, out, wide)
+		local side, from, wait = way:Cross(out) * 0.4, random:NextNumber(0, 5), random:NextNumber(0, 0.12)
+		local wide, long = random:NextNumber(5, 11), random:NextNumber(7, 13)
+		local start, aim = at + out * wide, aimed(path, out, wide)
 		for j = 0, 1 do
 			rays:Throw(LINE, start + side * j, aim, from + j * 1.5, TUNING.TunnelLength * 0.9, long, TUNING.TunnelTime * 0.7, wait)
 		end
 	end
 end
 
--- How large the cracks can be without hanging out of the wall.
+-- How large the cracks can be without hanging out of the wall. What goes into the floor is hidden by it.
 local function flatness(ground: Ground.Ground, at: Vector3, normal: Vector3): number
 	local frame, size = Meshes.across(at, normal, 0), 0
+	local floor = ground:Cast(at + normal, SIZES[#SIZES] / 2)
+	local low = if floor then floor.at.Y else -math.huge
 	for _, wanted in SIZES do
-		for i = 1, 4 do
-			local from = frame * (Ground.flat(i / 4 * TAU) * (wanted * 0.4) + UP)
-			local hit = ground:Ray(from, normal * -1.5)
-			if not hit or math.abs((hit.at - at):Dot(normal)) > 0.3 then
+		for i = 1, SIDES do
+			local from = frame * (Ground.flat(i / SIDES * TAU) * (wanted * 0.4) + UP)
+			local hit = if from.Y > low then ground:Ray(from, normal * -1.5) else nil
+			if from.Y > low and (not hit or math.abs((hit.at - at):Dot(normal)) > 0.3) then
 				return size
 			end
 		end

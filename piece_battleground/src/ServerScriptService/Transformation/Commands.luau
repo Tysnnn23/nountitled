@@ -3,13 +3,13 @@
 -- front of him. Player.Chatted receives the text from the legacy chat as well as from TextChatService.
 local CollectionService = game:GetService("CollectionService")
 local GroupService = game:GetService("GroupService")
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 local GaugeService = require(script.Parent.GaugeService)
+local Mannequins = require(script.Parent.Mannequins)
 
 local Commands = {}
 
@@ -66,8 +66,8 @@ local function countDummies(): number
 	return count
 end
 
--- Standing place in front of the speaker, closer when a wall is in the way, facing him.
-local function placeInFront(character: Model, root: BasePart, height: number): CFrame
+-- Place on the ground in front of the speaker, closer when a wall is in the way, facing him.
+local function placeInFront(character: Model, root: BasePart): CFrame
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = { character }
@@ -84,19 +84,11 @@ local function placeInFront(character: Model, root: BasePart, height: number): C
 	local at = root.Position + forward * distance
 	local ground = Workspace:Raycast(at + Vector3.new(0, 2, 0), Vector3.new(0, -40, 0), params)
 	if ground then
-		at = Vector3.new(at.X, ground.Position.Y + height, at.Z)
+		at = Vector3.new(at.X, ground.Position.Y, at.Z)
+	else
+		at -= Vector3.yAxis * 3
 	end
 	return CFrame.lookAlong(at, -forward)
-end
-
-local function newDummy(): Model
-	local look = Instance.new("HumanoidDescription")
-	local wood, cloth = Color3.fromRGB(205, 170, 125), Color3.fromRGB(120, 80, 55)
-	look.HeadColor, look.LeftArmColor, look.RightArmColor = wood, wood, wood
-	look.TorsoColor, look.LeftLegColor, look.RightLegColor = cloth, cloth, cloth
-	local model = Players:CreateHumanoidModelFromDescriptionAsync(look, Enum.HumanoidRigType.R15)
-	look:Destroy()
-	return model
 end
 
 local function addDummy(player: Player)
@@ -110,25 +102,14 @@ local function addDummy(player: Player)
 		return
 	end
 	building += 1
-	local ok, model = pcall(newDummy)
+	local ok, model, humanoid, root = pcall(Mannequins.build, Config.Dummy.Health)
 	building -= 1
 	if not ok then
 		warn(`Le mannequin n'a pas pu être créé : {model}`)
 		Commands.notify(player, "Le mannequin n'a pas pu être créé.")
 		return
 	end
-	local humanoid = model:FindFirstChildOfClass("Humanoid")
-	local root = model:FindFirstChild("HumanoidRootPart")
-	if not humanoid or not root or not root:IsA("BasePart") then
-		model:Destroy()
-		return
-	end
-	model.Name = "Mannequin"
-	humanoid.DisplayName = "Mannequin"
-	humanoid.MaxHealth = Config.Dummy.Health
-	humanoid.Health = Config.Dummy.Health
-	local frame = placeInFront(character, speaker, humanoid.HipHeight + root.Size.Y / 2)
-	model:PivotTo(frame * root.CFrame:ToObjectSpace(model:GetPivot()))
+	Mannequins.stand(model, humanoid, root, placeInFront(character, speaker))
 	dummies[model] = true
 	CollectionService:AddTag(model, Config.Aura.TargetTag)
 	humanoid.Died:Once(function()

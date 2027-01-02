@@ -100,10 +100,9 @@ end
 
 -- seen: 1, then down to 0 when the avatar comes back.
 function Rest.Step(self: Rest, dt: number, seen: number, eye: Vector3, right: Vector3)
-	local arm: { Vector3 }? = nil
-	if self:IsBusy() then
-		local shoulder, elbow, fist = self.place("RightShoulder"), self.place("RightElbow"), self.place("RightFist")
-		arm = { shoulder, shoulder:Lerp(elbow, 0.5), elbow, elbow:Lerp(fist, 0.5), fist }
+	local arm: Scarf.Limb? = nil
+	for _, attack in self.attacks do
+		arm = if attack:IsBusy() then attack:Arm() else arm
 	end
 	self.scarf:Step(dt, seen, 1, eye, right, arm)
 	self.tailAge += dt

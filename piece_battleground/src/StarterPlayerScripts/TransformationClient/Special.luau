@@ -9,7 +9,17 @@ local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 local Special = {}
 Special.__index = Special
 
-export type Camera = { Back: number, Narrow: number, Forward: number, Wide: number, Return: number }
+export type Camera = {
+	Back: number,
+	Narrow: number,
+	Forward: number,
+	Wide: number,
+	Return: number,
+	Aside: number,
+	Up: number,
+	Stay: number,
+	Home: number,
+}
 export type Rules = {
 	Name: string,
 	Order: number,
@@ -17,6 +27,7 @@ export type Rules = {
 	Launch: number,
 	At: number,
 	Length: number,
+	Settle: number,
 	Dash: number,
 	Gap: number,
 	Box: Vector3,

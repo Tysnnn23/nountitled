@@ -174,6 +174,10 @@ local function makeRest(self: Fx): Rest.Rest
 		Dust = function(radius: number, count: number)
 			raiseDust(self, radius, count)
 		end,
+		Room = function(): number
+			local rig = self.rig
+			return if rig then rig.room else math.huge
+		end,
 	})
 	self.rest = rest
 	return rest

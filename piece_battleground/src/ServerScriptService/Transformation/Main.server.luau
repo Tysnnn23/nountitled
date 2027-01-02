@@ -13,6 +13,7 @@ local Blows = require(script.Parent.Blows)
 local CombatState = require(script.Parent.CombatState)
 local Commands = require(script.Parent.Commands)
 local GaugeService = require(script.Parent.GaugeService)
+local Mannequins = require(script.Parent.Mannequins)
 local StrikeService = require(script.Parent.StrikeService)
 local ToolService = require(script.Parent.ToolService)
 local TransformationService = require(script.Parent.TransformationService)
@@ -122,7 +123,7 @@ request.OnServerEvent:Connect(function(player: Player, action: unknown, id: unkn
 end)
 
 -- One connection each: an error in one service cannot stop the others, above all not the watchdog of the locks.
-for _, service in { TransformationService, CombatState, GaugeService, StrikeService, AttackService, Blows } do
+for _, service in { TransformationService, CombatState, GaugeService, StrikeService, AttackService, Blows, Mannequins } do
 	RunService.Heartbeat:Connect(function()
 		service.step(Workspace:GetServerTimeNow())
 	end)

@@ -168,7 +168,7 @@ local function scenario(name, options, body)
 		world.run(5)
 		equal(world.connections(), base, "connections left")
 		for _, module in {
-			"GaugeService", "CombatState", "TransformationService", "Commands", "StrikeService", "AttackService", "Blows", "ToolService",
+			"GaugeService", "CombatState", "TransformationService", "Commands", "StrikeService", "AttackService", "Blows", "ToolService", "Mannequins",
 		} do
 			for tableName, content in world.require(module).inner do
 				equal(next(content), nil, `table {module}.{tableName} not empty`)
@@ -1052,6 +1052,134 @@ scenario("commands: dummies in Studio", { studio = true }, function(t)
 	world.run(5)
 end)
 
+-- Mannequins with endless health ------------------------------------------------------------------------------------------------
+
+local function spawnPoint(t, position, facing) -- position: of the ground under it
+	local point = Mock.new("SpawnLocation")
+	point.CFrame = look(position + Vector3.new(0, 0.5, 0), facing or -Vector3.zAxis)
+	point.Parent = t.world.workspace
+	return point
+end
+local function mannequins(t)
+	local list = {}
+	for _, model in t.world.workspace:GetChildren() do
+		if model.Name == "Mannequin" then
+			table.insert(list, model)
+		end
+	end
+	return list
+end
+
+scenario("mannequin: one where the players are, in front of the spawn point, gone with them", {}, function(t)
+	local world = t.world
+	local points = { spawnPoint(t, Vector3.zero), spawnPoint(t, Vector3.new(2000, 0, 0)), spawnPoint(t, Vector3.new(4000, 0, 0)) }
+	world.run(1.5)
+	equal(#mannequins(t), 0, "nobody, none")
+	local me, other = t.join("Me", Vector3.new(0, 3, 0)), t.join("Other", Vector3.new(2100, 3, 0))
+	world.run(1.1)
+	local list = mannequins(t)
+	equal(#list, 2, "one for each place where somebody is")
+	local first = if t.place(list[1]).X < 1000 then list[1] else list[2]
+	near((t.place(first) - Vector3.new(0, 3, -22)).Magnitude, 0, 0.01, "22 studs ahead, on the ground")
+	near(first.HumanoidRootPart.CFrame.LookVector.Z, 1, 1e-4, "facing the spawn point")
+	equal(first.Panneau.Nom.Text, "Mannequin : vie infinie", "its name")
+	t.move(other.Character, Vector3.new(4010, 3, 0))
+	world.run(1.1)
+	list = mannequins(t)
+	equal(#list, 2, "still two")
+	near(math.max(t.place(list[1]).X, t.place(list[2]).X), 4000, 0.01, "the second one has followed him")
+	t.move(other.Character, Vector3.new(4000, 3, 290))
+	world.run(1.1)
+	equal(#mannequins(t), 2, "not removed at the first step outside")
+	first:Destroy()
+	world.run(1.1)
+	equal(#mannequins(t), 2, "a deleted one is built again")
+	points[1]:Destroy()
+	world.run(1.1)
+	equal(#mannequins(t), 1, "no spawn point, no mannequin")
+	equal(me.Character.Humanoid.Health, 100, "harmless")
+end)
+
+scenario("mannequin: free and dry place only", {}, function(t)
+	local world = t.world
+	world.walls[1] = { x = 12 } -- a wall to the east
+	spawnPoint(t, Vector3.zero, Vector3.xAxis)
+	t.join("Me", Vector3.new(0, 3, 0))
+	world.run(1.1)
+	local at = t.place(mannequins(t)[1])
+	equal(at.X < 11, true, "on this side of the wall")
+	near(Vector3.new(at.X, 0, at.Z).Magnitude, 22, 0.01, "at the same distance")
+	mannequins(t)[1]:Destroy()
+	world.water = 2
+	spawnPoint(t, Vector3.new(1000, 0, 0))
+	t.join("Diver", Vector3.new(1000, 3, 0))
+	world.run(2.2)
+	for _, model in mannequins(t) do
+		equal(t.place(model).X < 500, true, "none in the sea")
+	end
+end)
+
+scenario("mannequin: every hit hurts and shows, none kills", {}, function(t)
+	local world = t.world
+	spawnPoint(t, Vector3.zero)
+	local me = t.join("Me", Vector3.new(0, 3, 0))
+	world.run(1.1)
+	local body = mannequins(t)[1]
+	local sign = body.Panneau
+	for _, amount in { 5, 5, 9, 30, 999999, 0.5 } do
+		equal(t.damage.deal({ attacker = me, target = body, amount = amount, kind = "Test" }), true, "it takes the hit")
+		world.run(0.1)
+		equal(body.Humanoid.Health, body.Humanoid.MaxHealth, "and is whole again")
+		equal(sign.Coup.Text, `-{amount}`, "the hit is written")
+	end
+	equal(sign.Total.Text, "1000048.5 en 6 coups", "and the sum")
+	equal(t.gauges.get(me) > 0, true, "the gauge goes up as with anybody")
+	world.run(3.1)
+	equal(sign.Coup.Text .. sign.Total.Text, "", "erased after 3 s")
+	t.damage.deal({ attacker = me, target = body, amount = 5, kind = "Test" })
+	world.run(0.1)
+	equal(sign.Coup.Text .. sign.Total.Text, "-5", "a new series")
+	equal(body.Parent, world.workspace, "the same one")
+end)
+
+scenario("mannequin: the real attacks, thrown, then back at its place", {}, function(t)
+	local world = t.world
+	spawnPoint(t, Vector3.zero)
+	local me = t.full("Me", Vector3.new(0, 3, 0))
+	t.press(me)
+	world.run(9.05)
+	local body, home = mannequins(t)[1], Vector3.new(0, 3, -22)
+	equal((t.place(body) - home).Magnitude > 10, true, "thrown by the shockwave")
+	world.run(6)
+	near((t.place(body) - home).Magnitude, 0, 0.05, "then back at its place")
+	for round = 1, 2 do
+		t.stand(me.Character, Vector3.new(0, 3, -10), -Vector3.zAxis)
+		local far, fell = 0, false
+		t.attack(me)
+		world.run(1, function()
+			far = math.max(far, (t.place(body) - home).Magnitude)
+			fell = fell or t.fallen(body)
+		end)
+		equal(far > 15, true, "thrown far")
+		equal(fell, true, "on the ground")
+		equal(body.Panneau.Coup.Text, `-{t.Config.Attacks.KongGun.Damage}`, "the damage is written")
+		world.run(6)
+		near((t.place(body) - home).Magnitude, 0, 0.05, `back at its place, {round}`)
+		equal(t.fallen(body) or t.held(body), false, "standing and free")
+	end
+	body:PivotTo(roblox.CFrame.new(0, -500, 0))
+	world.step(1 / 60)
+	near((t.place(body) - home).Magnitude, 0, 0.5, "never lost under the map")
+end)
+
+scenario("mannequin: Roblox cannot build it", { warnings = 1 }, function(t)
+	t.world.noModels = true
+	spawnPoint(t, Vector3.zero)
+	t.join("Me", Vector3.new(0, 3, 0))
+	t.world.run(10)
+	equal(#mannequins(t), 0, "one warning, no flood, and the rest goes on")
+end)
+
 -- Basic attack ------------------------------------------------------------------------------------------------------------
 
 local NORTH, EAST = Vector3.new(0, 0, -1), Vector3.new(1, 0, 0)
@@ -1927,8 +2055,8 @@ scenario("kong gun: one blow at 0.72 s, straight ahead, thrown far, messages, 1.
 			equal(victim.Humanoid.Health, 70, "damage")
 			local speed = victim.HumanoidRootPart.AssemblyLinearVelocity
 			near(speed.X, 0, 1e-3, "not outward: straight ahead of the attacker")
-			near(speed.Z, -140, 1, "strong")
-			near(speed.Y, 36, 4, "and upward")
+			near(speed.Z, -t.Config.Attacks.KongGun.Throw, 1, "strong")
+			near(speed.Y, t.Config.Attacks.KongGun.Lift, 4, "and upward")
 			equal(data[victim.HumanoidRootPart].owner, "server", "by the server")
 		end
 		height = math.max(height, t.place(victim).Y)
@@ -1980,7 +2108,7 @@ scenario("kong gun: where he looks and where everybody stands when the blow come
 	equal(north.Humanoid.Health, 100, "he turned away")
 	equal(east.Humanoid.Health, 70, "he looks at this one")
 	local speed = east.HumanoidRootPart.AssemblyLinearVelocity
-	near(speed.X, 140, 1, "thrown to the east")
+	near(speed.X, t.Config.Attacks.KongGun.Throw, 1, "thrown to the east")
 	near(speed.Z, 0, 1e-3, "straight")
 	near((t.bursts(hero)[1].way - EAST).Magnitude, 0, 1e-6, "and told so")
 	world.run(6)
@@ -2537,7 +2665,7 @@ scenario("kong gun: several attackers", {}, function(t)
 	world.run(0.74)
 	equal(foe.Humanoid.Health, 10, "each one hurts him")
 	local speed = foe.HumanoidRootPart.AssemblyLinearVelocity
-	near(speed.X, -140, 15, "thrown by the first")
+	near(speed.X, -t.Config.Attacks.KongGun.Throw, 15, "thrown by the first")
 	near(speed.Z, 0, 1e-3, "only by him")
 	equal(#t.bursts(hurt), 3, "three blows told")
 	for _, message in t.bursts(hurt) do

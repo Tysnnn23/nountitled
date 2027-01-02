@@ -54,6 +54,8 @@ type Fields = {
 	attackStart: number, -- of the last one that was told, server time
 	isAttackForRig: boolean, -- still to be told
 	isAttackForFx: boolean,
+	armUntil: number, -- server time until which the arm of the last attack may still be long
+	armReach: number, -- studs in front of him where it looks for a wall meanwhile
 	attackSound: Sounds.Playing?,
 	hush: number?, -- seconds since its sound was cut short
 	landed: number?, -- landings of the body at the last frame
@@ -135,6 +137,8 @@ function View.new(subject: Subject, quality: number, t: number): View
 		attackStart = -math.huge,
 		isAttackForRig = false,
 		isAttackForFx = false,
+		armUntil = -math.huge,
+		armReach = 0,
 		attackSound = nil :: Sounds.Playing?,
 		hush = nil :: number?,
 		landed = nil :: number?,
@@ -276,6 +280,9 @@ function View.Motion(self: View, dt: number): Motion.Motion
 	local root, humanoid = self.subject.root, self.subject.humanoid
 	local velocity = root.CFrame:VectorToObjectSpace(root.AssemblyLinearVelocity)
 	local isHeld = World.holds(root, World.legLength(humanoid, root) + 0.7)
+	if isHeld and self.attackId then
+		velocity *= Vector3.new(1, 0, 1) -- an attack that follows a slope is no jump
+	end
 	return Motion.step(self.filter, velocity, isHeld, dt)
 end
 
@@ -297,6 +304,14 @@ local function startAttack(self: View, what: string, action: (...any) -> (), tar
 	end
 end
 
+-- Where his fist has to stop: read only while an attack shows, until the arm is as before.
+local function roomOf(self: View): number
+	if Workspace:GetServerTimeNow() > self.armUntil then
+		return math.huge
+	end
+	return World.room(self.subject.humanoid, self.subject.root, self.armReach)
+end
+
 local function animate(self: View, rig: Rig.Rig, t: number, dt: number)
 	if t < DURATION then
 		rig:Transformation(t, dt)
@@ -312,6 +327,7 @@ local function animate(self: View, rig: Rig.Rig, t: number, dt: number)
 		self.isAttackForRig = false
 		startAttack(self, "attaque", rig.Attack, rig, dt)
 	end
+	rig.room = roomOf(self)
 	rig:Transformed(dt, self:Motion(dt))
 end
 
@@ -387,6 +403,7 @@ function View.Attack(self: View, id: string?, start: number)
 		return
 	end
 	self.attackId, self.isAttackForRig, self.isAttackForFx = id, true, true
+	self.armUntil, self.armReach = start + rules.Length + rules.Settle, rules.Box.Z
 	self.isHitForRig, self.isHitForFx = false, false -- the attack takes the place of the hit
 	Motion.calm(self.filter, math.max(rules.Length - age, 0))
 	silence(self)

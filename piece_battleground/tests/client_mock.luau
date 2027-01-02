@@ -336,13 +336,78 @@ Mock.CFrame = setmetatable({
 }, { __index = roblox.CFrame })
 
 -- World -------------------------------------------------------------------------------------------------------------------
+-- What a ball (radius 0: a ray) meets first along `direction`: { Distance, Position, Normal }. With client.outline, a list of { studs
+-- towards -Z, height }, the world is this line, as wide as one wants: slopes, stairs and walls in their true shape.
+function Mock.meet(client, from, direction, radius)
+	local Vector = roblox.Vector3.new
+	local way, length = direction.Unit, direction.Magnitude
+	local outline = client.outline
+	if not outline then
+		if direction.X == 0 and direction.Z == 0 and direction.Y < 0 then -- what is under somebody
+			local height = client.ground and client.floor(from.X, from.Z)
+			local drop = height and from.Y - height - radius
+			return if drop and drop >= 0 and drop <= length then { Distance = drop, Position = Vector(from.X, height, from.Z), Normal = Vector(0, 1, 0) } else nil
+		end
+		local hit = client.walls and client.walls(from, way, length, radius)
+		return hit and { Distance = hit, Position = from + way * (hit + radius), Normal = -way } or nil
+	end
+	assert(math.abs(way.X) < 1e-4, "an outline is only seen along Z")
+	local x, y, dx, dy = -from.Z, from.Y, -way.Z, way.Y
+	local best, nx, ny = length, 0, 0
+	local function see(distance, normalX, normalY)
+		if distance >= 0 and distance < best and normalX * dx + normalY * dy < 0 then
+			best, nx, ny = distance, normalX, normalY
+		end
+	end
+	for i = 2, #outline do
+		local ax, ay, bx, by = outline[i - 1][1], outline[i - 1][2], outline[i][1], outline[i][2]
+		local ex, ey = bx - ax, by - ay
+		local size = math.sqrt(ex * ex + ey * ey)
+		if size < 1e-9 then
+			continue
+		end
+		ex, ey = ex / size, ey / size
+		local share = math.clamp((x - ax) * ex + (y - ay) * ey, 0, size)
+		if radius > 0 and math.sqrt((x - ax - ex * share) ^ 2 + (y - ay - ey * share) ^ 2) < radius then
+			continue -- a ball that touches it already does not see it
+		end
+		for side = -1, 1, 2 do
+			local ox, oy = -ey * side, ex * side -- outward
+			local speed = dx * ox + dy * oy
+			if speed < -1e-9 then
+				local distance = ((ax + ox * radius - x) * ox + (ay + oy * radius - y) * oy) / speed
+				local on = (x + dx * distance - ax) * ex + (y + dy * distance - ay) * ey
+				if on >= 0 and on <= size then
+					see(distance, ox, oy)
+				end
+			end
+		end
+		if radius > 0 then -- its two ends
+			for _, point in { outline[i - 1], outline[i] } do
+				local px, py = x - point[1], y - point[2]
+				local b, c = px * dx + py * dy, px * px + py * py - radius * radius
+				local d = b * b - c
+				if d >= 0 and c > 0 then
+					local distance = -b - math.sqrt(d)
+					see(distance, (px + dx * distance) / radius, (py + dy * distance) / radius)
+				end
+			end
+		end
+	end
+	if best >= length then
+		return nil
+	end
+	local normal = Vector(0, ny, -nx)
+	return { Distance = best, Position = from + way * best - normal * radius, Normal = normal, Material = Mock.Enum.Material.Grass }
+end
+
 -- client.floor(x, z): height of the ground there, or nil for a hole; flat and at 0 by default.
 -- fakes: { ["Rig"] = module table } replace files of src/.
 function Mock.client(fakes)
 	local client = { now = 1000, bound = {}, warnings = {}, requests = {}, binds = {}, boundKeys = {}, preloaded = {}, later = {}, walls = nil, ground = true, tagged = {},
 		floor = function(): number?
 			return 0
-		end, sea = nil, near = {} }
+		end, outline = nil, sea = nil, near = {} }
 	local make, extend = Mock.make, Mock.extend
 	local game = Instance.new("DataModel")
 	local services = {}
@@ -355,16 +420,14 @@ function Mock.client(fakes)
 			return client.now
 		end,
 		Spherecast = function(_, from, radius, direction)
-			if direction.X == 0 and direction.Z == 0 and direction.Y < 0 then -- what is under somebody
-				local height = client.ground and client.floor(from.X, from.Z)
-				local drop = height and from.Y - height - radius
-				return if drop and drop >= 0 and drop <= -direction.Y then { Distance = drop } else nil
-			end
-			local hit = client.walls and client.walls(from, direction.Unit, direction.Magnitude, radius)
-			return hit and { Distance = hit } or nil
+			return Mock.meet(client, from, direction, radius)
 		end,
 		Raycast = function(_, from, direction, params)
 			if params.IgnoreWater then
+				client.ignored = params.FilterDescendantsInstances -- who is no wall
+				if direction.X ~= 0 or direction.Z ~= 0 or client.outline then
+					return Mock.meet(client, from, direction, 0)
+				end
 				return if client.ground then { Material = Mock.Enum.Material.Grass } else nil
 			end
 			local sea = client.sea -- height of the surface; not seen by a ray that starts under it

@@ -2,8 +2,10 @@
 --   lune run tools/preview_fx/dump.luau <out.json> <instants> [quality] [camera]
 -- instants, in order: "3.5" = seconds since the start; "2:0.16" = 0.16 s after the start of hit 2 of the basic attack (an enemy stands in
 -- front and takes the blow); "k0.3" = 0.3 s after the start of a Kong Gun against an enemy, "w0.8" against a wall, "a0.8" against nobody;
+-- "k5:0.8", "w5:0.8" = the same when this enemy or this wall is so many studs from him at the start: he then flies less far, or not at all;
 -- "r0.2" = 0.2 s after the revert.
 -- camera: "player" follows CameraRig.luau from behind the shoulder (default), "left" the same from the other shoulder, or "x,y,z".
+-- LOOK = "x,y,z": the place that a fixed camera looks at, from his feet (0,5,0).
 -- RUN = studs per second forward once transformed. FPS = 60.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
@@ -57,16 +59,27 @@ local fixed = {}
 for n in string.gmatch(view, "[^,]+") do
 	table.insert(fixed, tonumber(n))
 end
+local target = {}
+for n in string.gmatch(process.env.LOOK or "0,5,0", "[^,]+") do
+	table.insert(target, tonumber(n))
+end
+local kong, rules = nil, world.Config.Attacks.KongGun -- age of the Kong Gun
 local function shoot(t)
 	local camera = world.camera
 	if #fixed == 3 then
-		camera.CFrame, camera.FieldOfView = CFrame.lookAt(place + Vector3.new(fixed[1], fixed[2], fixed[3]), place + Vector3.new(0, 5, 0)), tonumber(process.env.FOV or "45")
+		camera.CFrame, camera.FieldOfView = CFrame.lookAt(place + Vector3.new(fixed[1], fixed[2], fixed[3]), place + Vector3.new(target[1], target[2], target[3])), tonumber(process.env.FOV or "45")
 		return
 	end
 	local focus = Vector3.new(0, 4.5 + world.Config.Look.CameraHeight * world.Timeline.smooth(6, 8.2, t), 0)
 	local plain = CFrame.lookAt(Vector3.new(if view == "left" then -4 else 4, 8, 12), focus)
 	if t > 9 then
 		camera.CFrame, camera.FieldOfView = plain + place, 70
+		if kong and kong < rules.Length then -- what it does for an attack, without walls
+			local attack = { age = kong, launch = rules.Launch, look = rules.Camera }
+			local pull, wide = CameraRig.strain(attack)
+			camera.CFrame *= CFrame.new(Vector3.new(rules.Camera.Aside, rules.Camera.Up, 0) * CameraRig.aside(attack)) * CFrame.new(0, 0, pull)
+			camera.FieldOfView += wide
+		end
 		return
 	end
 	local yaw = math.atan2(-plain.LookVector.X, -plain.LookVector.Z)
@@ -85,6 +98,11 @@ local function write(label, isSeen)
 		clear[part.Name] = part.Transparency
 	end
 	frame.label, frame.bones, frame.clear, frame.seen, frame.at = label, Body.matrices(rig.model, info), clear, isSeen and rig.present, { 0, 0, 0 }
+	frame.places = {}
+	for _, name in if isSeen and rig.present then { "LeftShoulder", "LeftElbow", "LeftFist", "Head", "Chest" } else {} do
+		local at = rig:Point(name).Position
+		frame.places[name] = { at.X, at.Y, at.Z }
+	end
 	frame.edge = { contour.Color.R, contour.Color.G, contour.Color.B }
 	if enemy then -- an avatar: legs, trunk, head
 		if enemy == wall then
@@ -97,11 +115,11 @@ local function write(label, isSeen)
 	table.insert(frames, frame)
 end
 local dt, t, revert, hit, age = 1 / fps, 0, nil, 0, 0
-local kong, rules = nil, world.Config.Attacks.KongGun -- age of the Kong Gun
+local pace = rules.Dash -- studs per second, of the flight
 local function tick()
 	t += dt
 	local hitting = hits[hit]
-	local speed = if t < 9 then 0 elseif kong then (if kong >= rules.Launch and kong < rules.At then rules.Dash else 0) elseif hitting and age < world.Config.Strike.LungeTime then hitting.Lunge else run
+	local speed = if t < 9 then 0 elseif kong then (if kong >= rules.Launch and kong < rules.At then pace else 0) elseif hitting and age < world.Config.Strike.LungeTime then hitting.Lunge else run
 	walk(speed * dt, speed)
 	shoot(t)
 	if t >= 1 and t - dt < 1 then
@@ -111,6 +129,7 @@ local function tick()
 		rig:Transformation(t, dt)
 		fx:Transformation(t, dt)
 	else
+		rig.room = if enemy == wall then place.Z - wall.z else math.huge
 		rig:Transformed(dt, { speed = speed, forward = speed, right = 0, vertical = 0, grounded = true })
 		fx:Transformed(dt)
 	end
@@ -124,7 +143,7 @@ local function tick()
 		if kong < rules.At and kong + dt >= rules.At then
 			local ahead = Vector3.new(0, 0, -1)
 			if enemy == wall then
-				fx:AttackImpact("KongGun", Vector3.new(place.X, 4.5, wall.z), ahead, false)
+				fx:AttackImpact("KongGun", Vector3.new(place.X, 4, wall.z), ahead, false)
 			elseif enemy then
 				fx:AttackImpact("KongGun", enemy + Vector3.new(0, 3, 1), ahead, true)
 				thrown = ahead * rules.Throw + Vector3.new(0, rules.Lift, 0)
@@ -141,21 +160,23 @@ local function tick()
 end
 for word in string.gmatch(list, "%S+") do
 	local index, late = string.match(word, "^(%d):([%d.]+)$")
-	local target, when = string.match(word, "^([kwa])([%d.]+)$")
+	local target, apart, when = string.match(word, "^([kwa])([%d.]-):?([%d.]+)$")
 	local wanted = tonumber((string.gsub(word, "r", "")))
 	if target then
 		if not kong then
-			while t < 10.2 do
+			while t < 12.4 do -- the cracks of the nine seconds are gone
 				tick()
 			end
 			kong = 0
 			rig:Attack("KongGun", 0)
 			fx:Attack("KongGun", 0)
-			local reach = rules.Dash * (rules.At - rules.Launch)
+			local flight = rules.At - rules.Launch
+			local far = tonumber(apart) or rules.Dash * flight + rules.Gap
+			pace = math.clamp((far - rules.Gap) / flight, 0, rules.Dash) -- as Dash.luau
 			if target == "k" then
-				enemy = place + Vector3.new(0, 0, -reach - rules.Gap)
+				enemy = place + Vector3.new(0, 0, -far)
 			elseif target == "w" then
-				wall.z, enemy = place.Z - reach - 9, wall
+				wall.z, enemy = place.Z - far, wall
 			end
 		end
 		while kong < tonumber(when) do
