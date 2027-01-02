@@ -1,4 +1,4 @@
-"""Assemble the figure: named objects, flat drawn materials, ink outline.  Also renders.  python scene.py <out.png> <view> <res> [part..]   or   python scene.py build"""
+"""Assemble the figure: named objects, flat drawn materials, ink outline.  Also renders.  python scene.py <out.png> <view> <res> [part..]   or   python scene.py build <file.blend>   (packed textures, no backdrop)"""
 import sys, math
 from mesh import *
 from pose import *
@@ -36,6 +36,7 @@ def stage(sc, colour=(.93, .935, .95), samples=16):
 
 if __name__ == "__main__":
     import look
+    if sys.argv[1] == "build": sc = assemble([p for p in PARTS if p != "backdrop"]); stage(sc); look.video_camera(sc); bpy.ops.file.pack_all(); bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(sys.argv[2]), compress=True); print("quads only:", all(len(f.vertices) == 4 for o in bpy.data.objects if o.type == "MESH" for f in o.data.polygons), "| objects", len(bpy.data.objects)); sys.exit()
     o, view, res, *parts = sys.argv[1:]; res = int(res); sc = assemble(parts or None); stage(sc, (.47, .55, .64) if view.startswith("v65") else (.93, .935, .95)); v, *z = view.split("@")
     if v == "v65": x0, y0, x1, y1 = [float(q) for q in z[0].split("/")] if z else (230, 20, 660, 420); k = res / (x1 - x0); look.video_camera(sc, (int(W * k), int(H * k))); r = sc.render; r.use_border = r.use_crop_to_border = True; r.border_min_x, r.border_max_x, r.border_min_y, r.border_max_y = x0 / W, x1 / W, 1 - y1 / H, 1 - y0 / H
     else: c = [float(q) for q in z[0].split("/")] if z else (.9, 0, 6.2, 13.5); yaw, pit = look.VIEWS[v] if v in look.VIEWS else [float(q) for q in v.split(",")]; look.ortho(sc, yaw, pit, c[:3], c[3], res)
