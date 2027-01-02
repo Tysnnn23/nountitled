@@ -7,7 +7,6 @@ Personnage original au style animé, modélisé d'après la planche de référen
 | `roblox/` | Version Roblox : FBX riggé R15, script d'installation, mode d'emploi |
 | `model/Perso.blend` | Modèle complet : matériaux cel, contours, 2 clés par main |
 | `model/Perso.glb` | Le même pour moteur ou visionneuse, contours en géométrie |
-| `film/` | La transformation : un R6 gris devient le personnage (film terminé et scène three.js) |
 | `renders/` | Planche et vues |
 | `build/` | Scripts Python qui génèrent tout |
 
