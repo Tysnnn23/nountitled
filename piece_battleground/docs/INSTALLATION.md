@@ -1,0 +1,139 @@
+# Installer la transformation dans ton jeu
+
+Compte 15 minutes. Tu n'as rien à coder : tu ouvres un fichier, tu importes deux modèles, tu colles une ligne.
+
+| Fichier | À quoi il sert |
+|---|---|
+| `PieceBattleground_Ile_Transformation.rbxl` | ton jeu complet, avec les nouveaux scripts déjà rangés |
+| `fighter/roblox/fighter_rig.fbx` (à côté de ce dossier) | le combattant |
+| `assets/transformation_fx.fbx` | la fumée, les ondes et les images des effets |
+| `assets/audio/transformation_A.ogg` | le son des 9 secondes (version conseillée) |
+| `assets/audio/transformation_B.ogg` | un autre passage de la même vidéo, si tu le préfères |
+
+Garde ton ancien fichier `.rbxl` de côté. Le nouveau est une copie : l'île n'a pas été modifiée.
+
+## 1. Ouvrir le jeu
+
+1. Ouvre Roblox Studio et connecte-toi.
+2. **File > Open from File**, puis choisis `PieceBattleground_Ile_Transformation.rbxl`.
+
+## 2. Importer les deux modèles
+
+À faire deux fois : d'abord avec `fighter_rig.fbx`, puis avec `transformation_fx.fbx`.
+
+1. Menu **File > Import** (ou bouton **Import 3D** selon ta version). Choisis le fichier.
+2. Dans la fenêtre qui s'ouvre, vérifie :
+   - **Upload to Roblox** : coché. Sinon les images disparaissent quand tu fermes Studio.
+   - **Add to Workspace** : coché.
+   - **Merge Meshes** : décoché.
+   - Pour `fighter_rig.fbx` seulement :
+     - **Rig Type** : **Custom** (surtout pas **No Rig**).
+     - **File Geometry** : la taille affichée doit être d'environ **8 × 9,5 × 6**. Si c'est très différent, change **Scale Unit**.
+3. Clique sur **Import** et attends la fin.
+
+Le modèle apparaît dans **Workspace**. Ne le déplace pas et ne le renomme pas.
+
+## 3. Coller une ligne
+
+1. Affiche la barre de commande : menu **Window > Script > Command Bar**, ou **Ctrl+9**.
+2. Colle cette ligne et appuie sur Entrée :
+
+```lua
+require(game.ServerStorage.TransformationSetup)()
+```
+
+3. Regarde la fenêtre **Output** (menu **Window**). Elle doit finir par `=== Terminé`.
+   - Une ligne `ATTENTION` : ça marche, mais quelque chose peut être mieux.
+   - Une ligne `ERREUR` : elle dit quoi refaire. Corrige, puis relance la même ligne. Tu peux la relancer autant de fois que tu veux.
+4. Enregistre : **Ctrl+S**.
+
+Cette ligne règle le contour et les couleurs, puis range les deux modèles dans `ReplicatedStorage > Transformation`, sous les noms `Fighter` et `FxAssets`.
+
+## 4. Mettre le son
+
+1. Dans Studio, ouvre **Asset Manager**, clique sur **Import** et choisis `transformation_A.ogg`. Tu peux aussi passer par le site create.roblox.com. Utilise le compte (ou le groupe) qui possède le jeu, sinon le son restera muet.
+2. Roblox vérifie le fichier. Ça prend souvent quelques minutes.
+3. Copie le numéro du son : clic droit dessus, **Copy Asset ID**.
+4. Dans Studio, ouvre `ReplicatedStorage > Transformation > Config`. Cherche cette ligne et remplace le 0 par ton numéro :
+
+```lua
+TransformationId = 0,
+```
+
+Par exemple : `TransformationId = 123456789,`. Garde la virgule. Avec 0, tout marche, mais sans son.
+
+Le moment fort du son tombe à 8 secondes, quand l'onde de choc part. Ne coupe pas le début du fichier.
+
+## 5. Tester
+
+1. Appuie sur **Play**.
+2. Écris `!dummy` dans le chat : un mannequin d'entraînement apparaît devant toi (dans Studio seulement).
+3. Écris `!trans` : la barre de transformation se remplit.
+4. Appuie sur **G**. Ça marche aussi en cliquant avec l'outil **Transformation** de l'inventaire, avec le bouton rond sur téléphone, ou en appuyant sur le stick gauche d'une manette.
+
+À vérifier :
+
+- la scène dure 9 secondes et l'onde de choc part à 8 secondes ;
+- le mannequin est bloqué, puis projeté à la fin ;
+- la barre descend pendant que tu es transformé. Pleine, elle dure 5 minutes et demie ;
+- appuyer encore sur **G** arrête la transformation et ton avatar revient.
+
+Pour tester à deux : dans la liste à côté du bouton **Play**, choisis **Server & Clients** avec 2 joueurs, puis lance. **End Session** arrête tout.
+
+Dans le jeu publié, `!trans` marche seulement pour le propriétaire du jeu. Pour l'autoriser à quelqu'un d'autre, ajoute son numéro de compte dans `Config`, à la ligne `AllowedUserIds`.
+
+## 6. Publier
+
+1. **File > Publish to Roblox As…**
+2. Choisis ton jeu dans la liste, puis le lieu à remplacer.
+3. Rejoins ton jeu depuis le site pour vérifier. S'il tournait déjà, ferme les anciens serveurs pour que tout le monde ait la nouvelle version.
+
+## En cas de problème
+
+| Ce que tu vois | Ce qu'il faut faire |
+|---|---|
+| `TransformationSetup is not a valid member` | Tu n'as pas ouvert le bon fichier : reprends à l'étape 1. |
+| Le combattant est tout gris | Les images n'ont pas été importées. Refais l'étape 2 avec **Upload to Roblox** coché, puis l'étape 3. |
+| Le combattant est trop sombre | `transformation_fx.fbx` n'était pas importé quand tu as lancé la ligne. Importe-le, puis relance la ligne. |
+| Ton avatar reste visible et la fumée est très simple | Les modèles ne sont pas installés. Refais les étapes 2 et 3. |
+| `os manquants` dans l'Output | Studio a enlevé des os à l'import. Refais l'étape 2 en cochant **Keep Zero Influence Bones** pour `fighter_rig.fbx`, puis l'étape 3 : l'ancien combattant est remplacé tout seul. |
+| Pas de son | Vérifie le numéro dans `Config`, et que le son appartient au même compte que le jeu. |
+
+## Où sont les choses
+
+```
+ReplicatedStorage
+  Transformation
+    Config                 tous les réglages : durées, dégâts, rayon, touches, son
+    Timeline               ce qui se passe à chaque instant des 9 secondes
+    GaugeMath              les calculs de la barre
+    Poses                  les positions du corps : tension, garde, marche, saut...
+    Rig                    applique ces positions aux os du combattant et gonfle les muscles
+    AvatarPose             la pose de ton avatar pendant la première seconde
+    Remotes                les deux messages entre les joueurs et le serveur
+    Fighter, FxAssets      les deux modèles, rangés là par l'étape 3
+ServerScriptService
+  Transformation           tout ce qui compte vraiment se décide ici
+    Main                   démarre le reste
+    TransformationService  début, fin et annulation de la transformation, effet sur les ennemis
+    GaugeService           la barre de chaque joueur : elle descend, elle remonte avec les coups
+    CombatState            bloquer, faire tomber et relever un personnage
+    DamageService          le seul endroit qui enlève de la vie
+    Commands               !trans et !dummy
+ServerStorage
+  TransformationSetup      la ligne de l'étape 3
+StarterPack
+  Transformation           l'outil dans la barre d'inventaire
+StarterPlayer > StarterPlayerScripts
+  TransformationClient     ce que chaque joueur voit et entend
+    Controller, View       choisissent qui est affiché transformé, et montrent le tout
+    CameraRig              la caméra des 9 secondes
+    Hud                    la barre de transformation et le bouton pour téléphone
+    Input                  clavier, manette, bouton, outil
+    Sounds                 le son
+    AvatarVisibility       cache ton avatar, puis le rend
+    Motion, World          vitesse du personnage, sol et murs autour de lui
+    Fx, FxKit              la fumée, le vent, les ondes, les particules
+```
+
+Tes anciens scripts (`SeaReturn`, `Ambience`, `MapTools`, `Kit`) sont toujours là et n'ont pas changé.

@@ -10,6 +10,7 @@ INK = dict(Ink_Body=("torso", "head", "hair", "hat"), Ink_Limbs=("armR", "armL",
 SIZE = dict(torso=2048, head=2048, armR=2048, armL=2048, jacket=2048, shorts=1024, legR=1024, legL=1024, hair=512, fur=1024, sash=1024, rope=512, hat=1024, band=256, eyes=1024, teeth=512, tongue=512)
 REDRAW = ("torso", "head", "armR", "armL", "legR", "legL", "jacket", "shorts", "fur", "sash")
 INK_SCALE = 1.25
+BARE = dict(armR="Arm_R_Bare", armL="Arm_L_Bare", legR="Leg_R_Bare", legL="Leg_L_Bare", torso="Torso_Bare"); INSET = .01          # skin seen before the coating: twin of the part, this many studs under it (drawn by bare.py)
 WRIST, ELBOW, LEN = 3.95, 2.35, 5.355                                                      # along the arm, from the shoulder
 L = lambda *p: torso(A(*p))
 
@@ -128,20 +129,22 @@ def raw(name, V, F, uv=None):
     me = bpy.data.meshes.new(name); me.from_pydata(V.tolist(), [], F.tolist())
     if uv is not None: me.uv_layers.new(name="UVMap").data.foreach_set("uv", uv)
     me.polygons.foreach_set("use_smooth", [True] * len(F)); me.update(); ob = bpy.data.objects.new(name, me); bpy.context.scene.collection.objects.link(ob); return ob
-def build(out, B=None, weights=weights, z0=None, k=None):
+def build(out, B=None, weights=weights, z0=None, k=None, shape=lambda p, V: V):
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None; bpy.ops.wm.read_factory_settings(use_empty=True); import addon_utils; addon_utils.enable("io_scene_fbx", default_set=True); sc = bpy.context.scene; B = B or skeleton(); tex = f"{out}/textures"; os.makedirs(tex, exist_ok=True); TEX = os.environ["VF_TEX"]
     if k is None: top = load("hair")[0][:, 2].max(); z0 = A(0, 0, min(load(p)[0][:, 2].min() for p in ("legR", "legL"))); k = STUDS / (top - z0[2]); B["Root"] = (z0, None)
     arm = bpy.data.armatures.new("Rig"); ao = bpy.data.objects.new("Rig", arm); sc.collection.objects.link(ao); bpy.context.view_layer.objects.active = ao; bpy.ops.object.mode_set(mode="EDIT")
     for n, (p, par) in B.items(): e = arm.edit_bones.new(n); e.head = Vector((p - z0) * k); e.tail = e.head + Vector((0, 0, .35)); e.roll = 0; e.parent = arm.edit_bones[par] if par else None; e.use_deform = n != "Root"           # every bone keeps the axes of the world: simpler to animate by script
-    bpy.ops.object.mode_set(mode="OBJECT"); rep = {}; hulls = {}; group = {p: g for g, l in INK.items() for p in l}
+    bpy.ops.object.mode_set(mode="OBJECT"); rep = {}; hulls = {}; twins = []; group = {p: g for g, l in INK.items() for p in l}
     def attach(ob): ob.parent = ao; m = ob.modifiers.new("Rig", "ARMATURE"); m.object = ao
     for p in TRIS:
-        name = PARTS[p][0]; d = np.load(f"{CACHE}/light_{p}.npz"); q = lambda F: np.column_stack([F, F[:, 2]]); ob = raw(name, (d["V"] - z0) * k, d["F"], d["uv"]); put_weights(ob, weights(p, d["V"], q(d["F"]), B)); ob.data.materials.append(material(name, f"{tex}/{name}.png")); attach(ob); rep[name] = len(d["F"])
-        if p in group: V, F = d["V"], d["F"]; h = raw("Ink_" + p, (V + normals(V, q(F)) * PARTS[p][2] * INK_SCALE - z0) * k, F[:, ::-1]); put_weights(h, weights(p, V, q(F), B)); hulls.setdefault(group[p], []).append(h)
+        name = PARTS[p][0]; d = dict(np.load(f"{CACHE}/light_{p}.npz")); W = weights(p, d["V"], np.column_stack([d["F"], d["F"][:, 2]]), B); d["V"] = shape(p, d["V"]); q = lambda F: np.column_stack([F, F[:, 2]]); ob = raw(name, (d["V"] - z0) * k, d["F"], d["uv"]); put_weights(ob, W); ob.data.materials.append(material(name, f"{tex}/{name}.png")); attach(ob); rep[name] = len(d["F"])
+        if p in BARE and os.path.exists(f"{tex}/{BARE[p]}.png"): twins.append((BARE[p], (d["V"] - z0) * k - normals(d["V"], q(d["F"])) * INSET, d["F"], d["uv"], W))
+        if p in group: V, F = d["V"], d["F"]; h = raw("Ink_" + p, (V + normals(V, q(F)) * PARTS[p][2] * INK_SCALE - z0) * k, F[:, ::-1]); put_weights(h, W); hulls.setdefault(group[p], []).append(h)
     ink = material("Ink_Outline", None)
     for g, l in hulls.items():
         bpy.ops.object.select_all(action="DESELECT"); [h.select_set(True) for h in l]; bpy.context.view_layer.objects.active = l[0]; bpy.ops.object.join(); h = l[0]; h.name = h.data.name = g; h.data.materials.clear(); h.data.materials.append(ink); h.data.uv_layers.new(name="UVMap"); h.data.polygons.foreach_set("use_smooth", [True] * len(h.data.polygons)); attach(h); rep[g] = len(h.data.polygons)
+    for name, V, F, uv, W in twins: ob = raw(name, V, F, uv); put_weights(ob, W); ob.data.materials.append(material(name, f"{tex}/{name}.png")); attach(ob); rep[name] = len(F)
     bpy.ops.wm.save_as_mainfile(filepath=f"{out}/fighter_rig.blend", compress=True); bpy.ops.file.make_paths_relative(); bpy.ops.wm.save_mainfile(compress=True); bpy.ops.file.make_paths_absolute()
     bpy.ops.export_scene.fbx(filepath=f"{out}/fighter_rig.fbx", object_types={"ARMATURE", "MESH"}, global_scale=.01, apply_scale_options="FBX_SCALE_UNITS", add_leaf_bones=False, bake_anim=False, use_armature_deform_only=False, mesh_smooth_type="FACE", path_mode="COPY", embed_textures=True, axis_forward="-Z", axis_up="Y")
     json.dump(dict(triangles=rep, total=sum(rep.values()), bones=list(B), scale=k, origin=[float(q) for q in z0]), open(f"{out}/report.json", "w"), indent=1); print(json.dumps(rep), "total", sum(rep.values()), "bones", len(B), "scale", round(k, 4))

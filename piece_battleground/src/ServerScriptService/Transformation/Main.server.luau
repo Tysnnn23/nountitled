@@ -1,0 +1,93 @@
+--!strict
+-- Starts the server side of the transformation: remotes, players coming and going, and the clock of each service.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local folder = ReplicatedStorage:WaitForChild("Transformation")
+local Config = require(folder.Config)
+local CombatState = require(script.Parent.CombatState)
+local Commands = require(script.Parent.Commands)
+local GaugeService = require(script.Parent.GaugeService)
+local TransformationService = require(script.Parent.TransformationService)
+
+-- The remotes are part of the place; they are only created here if someone removed them.
+local function remote(name: string): RemoteEvent
+	local remotes: Instance? = folder:FindFirstChild("Remotes")
+	if not remotes then
+		local created = Instance.new("Folder")
+		created.Name = "Remotes"
+		created.Parent = folder
+		remotes = created
+	end
+	local found = (remotes :: Instance):FindFirstChild(name)
+	if found and found:IsA("RemoteEvent") then
+		return found
+	end
+	local event = Instance.new("RemoteEvent")
+	event.Name = name
+	event.Parent = remotes
+	return event
+end
+
+local request, notice = remote(Config.Remotes.Request), remote(Config.Remotes.Notice)
+local links: { [Player]: { RBXScriptConnection } } = {}
+
+local function notify(player: Player, text: string)
+	if links[player] then
+		notice:FireClient(player, text)
+	end
+end
+TransformationService.notify = notify
+Commands.notify = notify
+
+local function onCharacterRemoving(player: Player, character: Model)
+	TransformationService.cancel(player)
+	CombatState.forget(character)
+end
+
+local function onPlayerAdded(player: Player)
+	if links[player] then
+		return
+	end
+	links[player] = {
+		player.Chatted:Connect(function(message: string)
+			Commands.onChat(player, message)
+		end),
+		player.CharacterRemoving:Connect(function(character: Model)
+			onCharacterRemoving(player, character)
+		end),
+	}
+	GaugeService.track(player)
+	TransformationService.track(player)
+end
+
+local function onPlayerRemoving(player: Player)
+	local connections = links[player]
+	links[player] = nil
+	for _, connection in connections or {} do
+		connection:Disconnect()
+	end
+	TransformationService.forget(player)
+	if player.Character then
+		CombatState.forget(player.Character)
+	end
+	GaugeService.forget(player)
+	Commands.forget(player)
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+Players.PlayerRemoving:Connect(onPlayerRemoving)
+for _, player in Players:GetPlayers() do
+	onPlayerAdded(player)
+end
+
+request.OnServerEvent:Connect(TransformationService.onRequest)
+
+-- One connection each: an error in one service cannot stop the others, above all not the watchdog of the locks.
+for _, service in { TransformationService, CombatState, GaugeService } do
+	RunService.Heartbeat:Connect(function()
+		service.step(Workspace:GetServerTimeNow())
+	end)
+end

@@ -1,0 +1,164 @@
+"""Draws every picture of the transformation effects into assets/textures.   python fx_textures.py OUT_DIR [names]"""
+import os, sys
+import numpy as np
+from fx_draw import *
+
+TAU = 2 * np.pi
+ease = lambda t, p=3: 1 - (1 - np.clip(t, 0, 1)) ** p
+step = lambda a, b, t: (lambda q: q * q * (3 - 2 * q))(np.clip((t - a) / (b - a), 0, 1))
+
+
+def light(field, px, flow, soft, inner=.25, halo=.62):
+    """Smoke of the clip: white rim, pale body, flat blue-grey shadow shapes, soft white light around. flow = shadow fields [(field, colour, strength)]."""
+    a = edge(field, px); d = depth(a); rgb = np.broadcast_to(BODY, a.shape + (3,)).copy()
+    for f, color, k in flow: rgb = mix(rgb, color, edge(f, px) * k)
+    rgb = mix(rgb, WHITE, np.exp(-(d / (soft * inner)) ** 2)); g = glow(a, soft) * halo
+    return mix(rgb, WHITE, 1 - a), np.maximum(a, g)
+
+
+# ------------------------------------------------------------------ strips for beams: the tail is the top row, the head the bottom row
+def ribbon(kind):
+    w, h = 256, 1024; x, y = coords(w * S, h * S); px = 2 / w; A = h / w
+    wob = .05 * np.sin(y * 4.2 + kind) + .02 * np.sin(y * 9 + 2 * kind); X = x + wob
+    st = lambda pts, width, **k: stroke(X, y, curve(pts), width, aspect=A, **k); c = comma
+    if kind == 0:  # one fat lick: needle tail, round belly, head that splits into a bulb and a point
+        P = [(.3, .97), (.06, .62), (-.12, .22), (-.16, -.2), (-.12, -.56), (-.1, -.8)]; W = lambda u: .5 * np.clip(u / .74, 0, 1) ** 1.55 * np.sqrt(np.clip(1 - np.clip((u - .74) / .27, 0, 1) ** 2.2, 0, 1)); main = st(P, W)
+        side = st([(-.1, .2), (-.4, -.02), (-.62, -.24), (-.7, -.42)], lambda u: .17 * np.sin(np.clip(1.05 - u, 0, 1) * np.pi / 2) ** 1.2); tip = st([(.02, -.3), (.34, -.56), (.5, -.76), (.44, -.94)], lambda u: .27 * c(.4, .85)(u)); field = np.maximum.reduce([main, side, tip])
+        gap = np.maximum(st([(.2, -.99), (.22, -.84), (.2, -.72), (.12, -.6)], lambda u: .1 * (1 - u) ** .7), st([(-.78, -.56), (-.6, -.3), (-.42, -.16)], lambda u: .07 * (1 - u) ** .7)); slit = st([(.3, .74), (.12, .44), (.08, .16), (.12, -.06)], lambda u: .032 * np.sin(u * np.pi)); field = np.minimum(field, -np.maximum(gap, slit))
+        drops = [(-.68, -.58, .05), (-.6, -.655, .03), (.66, -.8, .04), (.7, -.73, .022), (.38, .36, .03), (.44, .31, .018)]
+        flow = [(np.minimum(field, -st([(p[0] - .13, p[1] + .01) for p in P], W)), SHADE, .9), (st([(-.06, .3), (-.26, .0), (-.34, -.3), (-.28, -.6)], lambda u: .05 * c(.6)(u)), SHADE, .6), (st([(.06, .1), (-.0, -.2), (-.0, -.52)], lambda u: .05 * c(.66)(u)), SHADE, .7), (st([(.3, -.5), (.44, -.7), (.42, -.84)], lambda u: .05 * c(.6)(u)), DEEP, .5)]
+    elif kind == 1:  # twin strands that cross and part
+        P = [(-.34, .97), (-.04, .64), (.08, .3), (-.06, -.1), (-.3, -.46), (-.3, -.78)]; W = lambda u: .38 * np.clip(u / .7, 0, 1) ** 1.35 * np.sqrt(np.clip(1 - np.clip((u - .7) / .31, 0, 1) ** 2, 0, 1)); main = st(P, W)
+        Q = [(.3, .8), (.1, .46), (.08, .12), (.3, -.2), (.5, -.5), (.34, -.9)]; V = lambda u: .24 * c(.62, .8)(u); two = st(Q, V); field = np.maximum(main, two); hole = st([(.14, .0), (.1, -.24), (.14, -.52), (.06, -.84)], lambda u: .085 * np.clip(u * 1.6, 0, 1) ** .9); field = np.minimum(field, -hole)
+        drops = [(.7, -.72, .045), (.66, -.8, .026), (-.66, -.24, .04), (-.7, -.17, .022), (.36, .6, .024)]
+        flow = [(np.minimum(np.minimum(main, field), -st([(p[0] - .11, p[1] + .01) for p in P], W)), SHADE, .9), (np.minimum(np.minimum(two, field), -st([(p[0] - .08, p[1]) for p in Q], V)), SHADE, .75), (st([(-.02, .34), (-.14, .0), (-.38, -.36), (-.4, -.64)], lambda u: .05 * c(.6)(u)), SHADE, .6), (st([(.34, -.2), (.5, -.46), (.42, -.74)], lambda u: .035 * c(.5)(u)), DEEP, .5)]
+    else:  # thin whip line
+        field = st([(.1, .97), (.16, .5), (-.1, .0), (-.06, -.5), (.16, -.94)], lambda u: .17 * c(.7, 1.1)(u)); field = np.maximum(field, st([(.1, .4), (.26, .1), (.3, -.2)], lambda u: .05 * c(.5)(u)))
+        drops = [(-.3, -.6, .03), (-.34, -.54, .018)]; flow = [(st([(.08, .2), (-.02, -.1), (-.0, -.5)], lambda u: .05 * c(.6)(u)), SHADE, .7)]
+    for cx, cy, r in drops: field = np.maximum(field, blob(X, y * A, cx, cy * A, r, .5))
+    rgb, a = light(field, px, flow, 24 if kind < 2 else 16); side = np.clip((1 - np.abs(x)) / .1, 0, 1); end = np.clip((1 - np.abs(y)) / .02, 0, 1)
+    return finish(rgb, a * np.minimum(side, end))
+
+
+def wind():
+    """Speed wind: pale blue hair lines that thicken and die, no body."""
+    w, h = 256, 1024; x, y = coords(w * S, h * S); px = 2 / w; A = h / w; rng = np.random.default_rng(3); field = np.full(x.shape, -9., np.float32); core = field.copy()
+    for cx, y0, y1, r, b in [(-.02, .95, -.9, .05, .05), (.3, .7, -.55, .032, -.06), (-.34, .5, -.96, .036, .08), (.52, .25, -.8, .02, .04), (-.58, .86, -.1, .02, -.05), (.13, .2, -.97, .02, .03), (-.2, .98, .2, .018, .04), (.68, .9, .3, .014, 0), (-.74, .1, -.6, .014, .02)]:
+        pts = [(cx, y0), (cx + b + rng.uniform(-.02, .02), y0 * .6 + y1 * .4), (cx - b * .4, y1)]; field = np.maximum(field, stroke(x, y, curve(pts), lambda u: r * comma(.72, 1.1, 1.3)(u), aspect=A)); core = np.maximum(core, stroke(x, y, curve(pts), lambda u: r * .45 * comma(.75, 1.2)(u), start=.25, aspect=A))
+    a = edge(field, px); rgb = mix(np.broadcast_to(np.array([178, 214, 250]) / 255, a.shape + (3,)).copy(), WHITE, edge(core, px)); g = glow(a, 9) * .4
+    return finish(rgb, np.maximum(a * .92, g) * np.clip((1 - np.abs(x)) / .08, 0, 1) * np.clip((1 - np.abs(y)) / .02, 0, 1))
+
+
+# ------------------------------------------------------------------ flipbooks
+def cloud(t, size, seed, tones, big):
+    """A drawn cloud lit from the upper left: round lobes, each with a flat crescent of shadow and a shadow cast on the lobe behind.
+    It swells, rolls, then a few large round bites cut it into crescents and drops."""
+    n = size * S; x, y = coords(n, n); px = 2 / size; rng = np.random.default_rng(seed); N = noise(n, n, 2, 2, seed); M = noise(n, n, 2, 2, seed + 1); X = x + (N - .5) * .16; Y = y + (M - .5) * .16
+    g = ease(t / .45, 2.4); late = np.clip((t - .4) / .6, 0, 1); lit, mid, dark, line = [np.array(c) / 255 for c in tones]; k = .34 + .66 * g; L = [(0, -.05, .36, 1.)]
+    for i in range(7): ang = (i + rng.uniform(-.3, .3)) / 7 * TAU; L.append((np.cos(ang) * rng.uniform(.34, .5) * (1.15 if big else 1), np.sin(ang) * rng.uniform(.3, .44), rng.uniform(.21, .33), rng.uniform(.75, 1.3)))
+    for i in range(2): L.append((rng.uniform(-.3, .2), rng.uniform(-.1, .3), rng.uniform(.2, .27), rng.uniform(.8, 1.2)))
+    L.sort(key=lambda q: -(q[0] * .8 - q[1]) - q[2] * .5); rgb = np.broadcast_to(mid, (n, n, 3)).copy(); body = np.full((n, n), -9., np.float32); stretch = 1 + .14 * t
+    for cx, cy, r, v in L:
+        r *= (.4 + .6 * ease(t * v / .34)) * k ** .35 * (1 - .3 * late * v); cx *= k * stretch; cy = cy * k * stretch + .03 * t; f = blob(X, Y, cx, cy, r); m = edge(f, px)
+        cast = np.minimum(body, blob(X, Y, cx + r * .2, cy - r * .2, r * 1.03)); rgb = mix(rgb, mid, edge(cast, px)); rgb = mix(rgb, lit, m)
+        for off, grow, color, q in ((.3, 1.02, mid, 1), (.14, 1.03, dark, .9)): rgb = mix(rgb, color, edge(np.minimum(f, -blob(X, Y, cx - r * off, cy + r * off * 1.1, r * grow)), px) * m * q)
+        a0 = rng.uniform(1.7, 2.5); arc = np.array([(cx + np.cos(a0 - u * 1.5) * r * (.72 - .1 * u), cy + np.sin(a0 - u * 1.5) * r * (.72 - .1 * u)) for u in np.linspace(0, 1, 14)]); rgb = mix(rgb, mid, edge(stroke(X, Y, arc, lambda u: r * .06 * np.sin(np.clip(u, 0, 1) * np.pi)), px) * m * .8)
+        lip = np.minimum(f, .011 + .02 * r - f); up = np.clip((cx - X) + (Y - cy), 0, None) / (1.42 * r); rgb = mix(rgb, line, edge(lip, px) * step(.25, .7, up) * step(.2, .45, np.minimum(1, body + .5)) * (body > 0) * .8); body = np.maximum(body, f)
+    for j, (bx, by, when, full) in enumerate([(.66, .5, 0, .6), (-.56, -.62, .08, .58), (-.34, .62, .2, .5), (.42, -.6, .28, .46), (-.02, .02, .62, .34)]):
+        q = np.clip((late - when) / (1 - when), 0, 1); body = np.minimum(body, -blob(X, Y, bx * (1.25 - .25 * q) * (1 if j < 2 else 1), by * (1.25 - .25 * q), full * q ** .75 * 1.06 - .001)) if q > 0 else body
+    return body - .12 * step(.66, 1.05, t), rgb, px
+
+
+def smoke(t, size):
+    body, rgb, px = cloud(t, size, 11, [(255, 255, 255), (219, 227, 245), (192, 203, 231), (172, 184, 217)], True); a = edge(body, px); g = glow(a, 13) * .5
+    rgb = mix(rgb, WHITE, np.exp(-(depth(a) / 3) ** 2) * .8); return finish(mix(rgb, WHITE, 1 - a), np.maximum(a, g) * (1 - step(.93, 1, t)), 5)
+
+
+def dust(t, size):
+    body, rgb, px = cloud(t, size, 37, [(250, 250, 250), (208, 208, 208), (166, 166, 166), (132, 132, 132)], False); a = edge(body, px); return finish(rgb, a * .97 * (1 - step(.93, 1, t)), 5)
+
+
+def curl(t, size):
+    """A lick of smoke that shoots up, rolls over itself, then thins out from the tail and leaves drops."""
+    n = size * S; x, y = coords(n, n); px = 2 / size; N = noise(n, n, 2, 2, 8); X = x + (N - .5) * .07; Y = y + (N.T - .5) * .07
+    path = curve([(-.3, -.9), (-.16, -.5), (-.34, -.05), (-.3, .36), (.08, .58), (.46, .4), (.42, .08), (.1, .02), (.06, .22)]); end = .22 + .78 * ease(t / .55, 2.2); start = np.clip((t - .38) * 1.35, 0, .84) * end; thin = 1 - .55 * step(.5, 1, t)
+    main = stroke(X, Y, path, lambda u: .235 * thin * comma(.66, .75)(u), start, end); sub = stroke(X, Y, curve([(-.24, -.72), (.02, -.4), (.2, -.16), (.5, -.1), (.66, -.26)]), lambda u: .1 * thin * comma(.6)(u), np.clip((t - .3) * 1.3, 0, .9), np.clip((t - .08) * 2.6, .02, 1)); third = stroke(X, Y, curve([(-.32, -.3), (-.56, .0), (-.66, .34), (-.6, .56)]), lambda u: .075 * thin * comma(.6)(u), np.clip((t - .36) * 1.5, 0, .9), np.clip((t - .14) * 2.4, .02, 1))
+    field = np.maximum.reduce([main, sub, third]); k = step(.3, .6, t)
+    for cx, cy, r, v in [(.7, -.36, .05, .3), (-.6, .62, .05, .4), (.64, .5, .045, .6), (.74, .38, .028, .7), (-.3, .68, .03, .5), (.2, -.42, .03, .6)]: field = np.maximum(field, blob(X, Y, cx * (1 + .12 * t), cy + .1 * t, r * k * (1 - step(.75, 1, t)) * (1.3 - v) * 1.3 - (.02 if k < .05 else 0)))
+    shadow = np.minimum(main, -stroke(X + .055, Y - .05, path, lambda u: .235 * thin * comma(.66, .75)(u), start, end)); line = stroke(X, Y, path * .9 + np.array([-.015, .0]), lambda u: .03 * thin * comma(.6)(u), min(start + .18, .95), max(end - .1, .03))
+    rgb, a = light(field, px, [(shadow, SHADE, .9), (line, SHADE, .6)], 15); return finish(rgb, a * (1 - step(.93, 1, t)), 5)
+
+
+# ------------------------------------------------------------------ single pictures
+def soft():
+    x, y = coords(256 * S, 256 * S); r = np.hypot(x, y); return finish(np.ones(x.shape + (3,)), np.clip(.75 * np.exp(-(r / .42) ** 2) + .35 * np.exp(-(r / .16) ** 2), 0, 1) * np.clip((1 - r) / .2, 0, 1))
+
+
+def ink():
+    """Drop thrown out: round head at the bottom, long tail, two specks torn off."""
+    n = 256 * S; x, y = coords(n, n); px = 2 / 256; N = noise(n, n, 3, 2, 4); X = x + (N - .5) * .14; Y = y + (N.T - .5) * .1
+    f = np.maximum.reduce([stroke(X, Y, curve([(-.1, .9), (.03, .4), (-.04, -.1), (.0, -.46)]), lambda u: .34 * u ** 1.9 + .012), blob(X, Y, .0, -.46, .36), stroke(X, Y, curve([(.16, -.3), (.34, .0), (.36, .3)]), lambda u: .12 * (1 - u) ** 1.3), blob(X, Y, .3, .56, .07), blob(X, Y, -.3, .2, .085), blob(X, Y, -.26, .4, .04)])
+    a = edge(f, px); rgb = mix(np.full(x.shape + (3,), .9), np.array([1., 1, 1]), edge(blob(X, Y, -.1, -.38, .1), px)); return finish(rgb, a * np.clip((1 - np.maximum(np.abs(x), np.abs(y))) / .04, 0, 1))
+
+
+def ember():
+    """Crimson spark: pale hot heart, red blade pointed at both ends, dark red light. Colours are baked in; the top leads."""
+    n = 256 * S; x, y = coords(n, n); px = 2 / 256; P = curve([(-.05, .74), (.06, .2), (-.03, -.25), (.05, -.78)]); W = lambda u: .17 * np.sin(np.clip(u, 0, 1) ** .7 * np.pi) ** 1.1 + .004
+    f = np.maximum(stroke(x, y, P, W), blob(x, y, .3, -.5, .045)); a = edge(f, px); g = glow(a, 46, 2.4) * .62; rgb = mix(np.broadcast_to(np.array([.84, .04, .09]), x.shape + (3,)).copy(), np.array([1., .2, .2]), a)
+    rgb = mix(rgb, np.array([1., .87, .78]), edge(stroke(x, y, P, lambda u: W(u) * .5 - .02), px)); return finish(rgb, np.maximum(a, g) * np.clip((1 - np.hypot(x, y)) / .1, 0, 1))
+
+
+def crack():
+    """Broken ground around the feet: forked cracks that leave the centre, pale broken lip on the lit side, darker dust around."""
+    w = 1024; n = w * S; x, y = coords(n, n); px = 2 / w; rng = np.random.default_rng(21); deep = np.full(x.shape, -9., np.float32); lip = deep.copy()
+    def crackline(a0, r0, r1, width, level):
+        nonlocal deep, lip
+        m = 8 if level == 0 else 5; rr = np.linspace(r0, r1, m); ang = a0 + np.cumsum(rng.uniform(-.34, .34, m)) * (.3 if level == 0 else .5); p = np.column_stack([np.cos(ang) * rr, np.sin(ang) * rr]); prof = lambda u: width * (1 - u) ** .8 * (.75 + .5 * np.abs(np.sin(u * 17 + a0 * 5)))
+        deep = np.maximum(deep, stroke(x, y, p, lambda u: np.interp(u, np.linspace(0, 1, m), prof(np.linspace(0, 1, m))))); lip = np.maximum(lip, stroke(x + .006, y - .007, p, lambda u: np.interp(u, np.linspace(0, 1, m), prof(np.linspace(0, 1, m)) * 1.3)))
+        if level < 2:
+            for _ in range(2 if level == 0 else 1): i = rng.integers(2, m - 1); crackline(np.arctan2(p[i, 1], p[i, 0]) + rng.choice([-1, 1]) * rng.uniform(.14, .5), rr[i], min(rr[i] + rng.uniform(.14, .34), .96), width * (1 - i / m) * .7, level + 1)
+    for i in range(9): crackline(i / 9 * TAU + rng.uniform(-.25, .25), rng.uniform(.03, .07), rng.uniform(.6, .95), rng.uniform(.016, .027), 0)
+    a = edge(deep, px); l = edge(lip, px) * (1 - a); N = noise(n, n, 7, 4, 2); r = np.hypot(x, y); stain = np.clip(.5 - r * .62, 0, 1) * (.35 + .65 * N) + np.exp(-(nd.distance_transform_edt(a < .5) / (26 * S)) ** 2) * .28
+    rgb = np.broadcast_to(np.array([.16, .12, .1]), x.shape + (3,)).copy(); rgb = mix(rgb, np.array([.05, .035, .04]), a); rgb = mix(rgb, np.array([.86, .8, .7]), l); return finish(rgb, np.maximum.reduce([a, l * .75, stain]) * np.clip((1 - r) / .12, 0, 1))
+
+
+def crackstrip():
+    """Crack that runs outward, tiles along its length (top row joins the bottom row)."""
+    w, h = 256, 1024; n, m = w * S, h * S; x, y = coords(n, m); px = 2 / w; A = h / w; rng = np.random.default_rng(6); k = 21; off = rng.uniform(-.26, .26, k); off[-1] = off[0]; wid = rng.uniform(.035, .12, k); wid[-1] = wid[0]; ys = np.linspace(1, -1, k); ys[1:-1] += rng.uniform(-.035, .035, k - 2); d = np.full(x.shape, -9., np.float32); l = d.copy()
+    for i in range(k - 1):
+        p = np.array([(off[i], ys[i]), (off[i + 1], ys[i + 1])]); f = lambda u, i=i: wid[i] * (1 - u) + wid[i + 1] * u; d = np.maximum(d, stroke(x, y, p, f, aspect=A)); l = np.maximum(l, stroke(x + .07, y - .006, p, lambda u, i=i: f(u) * 1.15, aspect=A))
+    for i in (2, 5, 9, 12, 15, 18): s = -1 if off[i] > 0 else 1; p = np.array([(off[i], ys[i]), (off[i] + s * .3, ys[i] - .045), (off[i] + s * .62, ys[i] - .05 - rng.uniform(0, .06))]); d = np.maximum(d, stroke(x, y, p, lambda u: .07 * (1 - u) + .004, aspect=A)); l = np.maximum(l, stroke(x + .05, y - .005, p, lambda u: .08 * (1 - u) + .004, aspect=A))
+    a = edge(d, px); q = edge(l, px) * (1 - a); near = nd.distance_transform_edt(np.vstack([a, a, a]) < .5)[m:2 * m] / S; N = noise(n, m, 5, 3, 9); st = np.exp(-(near / 26) ** 2) * (.25 + .4 * N)
+    rgb = mix(np.broadcast_to(np.array([.16, .12, .1]), x.shape + (3,)).copy(), np.array([.05, .035, .04]), a); rgb = mix(rgb, np.array([.86, .8, .7]), q); return finish(rgb, np.maximum.reduce([a, q * .75, st]) * np.clip((1 - np.abs(x)) / .1, 0, 1))
+
+
+def shock():
+    """Front of the shockwave, unrolled: along = the circumference (tiles). The crisp band runs in the middle, torn licks trail on both sides, so either side can face out."""
+    w, h = 256, 1024; n, m = w * S, h * S; x, y = coords(n, m); px = 2 / w; A = h / w; rng = np.random.default_rng(21); X = x + .04 * np.sin(y * np.pi * 2) + .02 * np.sin(y * np.pi * 5 + 1); field = .2 + .05 * np.sin(y * np.pi * 7) - np.abs(X); shade = np.full(x.shape, -9., np.float32)
+    for side in (-1, 1):
+        k = 6
+        for i in range(k):
+            cy = 1 - 2 * (i + rng.uniform(.0, 1)) / k; L = rng.choice([rng.uniform(.42, .6), rng.uniform(.7, .88)]); b = rng.uniform(.22, .52); r = rng.uniform(.2, .36)
+            for o in (-2, 0, 2): p = curve([(side * L, cy + o - b), (side * L * .72, cy + o - b * .55), (side * .02, cy + o + .03)], 40); field = np.maximum(field, stroke(X, y, p, lambda u: r * u ** 1.1, aspect=A)); shade = np.maximum(shade, stroke(X + side * .03, y - .01, p, lambda u: r * .42 * np.sin(np.clip(u * 1.02, 0, 1) * np.pi) ** .8, aspect=A))
+    a = edge(field, px); T = lambda q: np.vstack([q] * 3); g = (np.clip(1 - nd.distance_transform_edt(T(a) < .5)[m:2 * m] / (16 * S), 0, 1) ** 1.6) * .5; rgb = mix(np.broadcast_to(BODY, a.shape + (3,)).copy(), SHADE, edge(np.minimum(shade, field), px) * .85); rgb = mix(rgb, WHITE, np.clip(np.exp(-(X / .12) ** 2) + (1 - a), 0, 1))
+    return finish(rgb, np.maximum(a, g) * np.clip((1 - np.abs(x)) / .08, 0, 1))
+
+
+def flash():
+    """Short flash of the release: solid uneven star with a soft light, no thin icon rays."""
+    n = 512 * S; x, y = coords(n, n); px = 2 / 512; rng = np.random.default_rng(5); N = noise(n, n, 3, 3, 3); X, Y = x + (N - .5) * .05, y + (N.T - .5) * .05; f = blob(X, Y, 0, 0, .27); ang = 0
+    for i in range(13): ang += TAU / 13 * rng.uniform(.6, 1.4); L = rng.choice([rng.uniform(.42, .6), rng.uniform(.7, .95)], p=[.6, .4]); p = np.array([(0, 0), (np.cos(ang + .05) * L * .5, np.sin(ang + .05) * L * .5), (np.cos(ang) * L, np.sin(ang) * L)]); r = rng.uniform(.09, .17); f = np.maximum(f, stroke(X, Y, p, lambda u: r * (1 - u) ** 1.1))
+    a = edge(f, px); rr = np.hypot(x, y); g = np.maximum(glow(a, 34) * .5, .4 * np.exp(-(rr / .4) ** 2)); return finish(np.ones(x.shape + (3,)), np.maximum(a, g) * np.clip((1 - rr) / .1, 0, 1))
+
+
+def tones():
+    """Four flat tones, dark to light: the meshes place their points on it by the angle to the light, which draws flat shadows on them."""
+    u = (np.arange(256 * S) + .5) / 256 / S; c = np.where(u[:, None] < .2, DEEP, np.where(u[:, None] < .44, SHADE, np.where(u[:, None] < .62, BODY, WHITE))); return finish(np.broadcast_to(c, (32 * S, 256 * S, 3)).copy(), np.ones((32 * S, 256 * S)))
+
+
+SETS = {"Tones": tones, "Smoke": lambda: sheet(smoke), "Dust": lambda: sheet(dust), "CurlR": lambda: sheet(curl), "RibbonA": lambda: ribbon(0), "RibbonB": lambda: ribbon(1), "Whip": lambda: ribbon(2), "Wind": wind, "Glow": soft, "Ink": ink, "Ember": ember, "Crack": crack, "CrackStrip": crackstrip, "Shock": shock, "Flash": flash, "White": lambda: np.ones((64, 64, 4))}
+if __name__ == "__main__":
+    out = sys.argv[1]; os.makedirs(out, exist_ok=True)
+    for name in sys.argv[2:] or SETS:
+        img = SETS[name](); save(f"{out}/TEX_{name}.png", img); print(name, img.shape, flush=True)
+        if name == "CurlR": save(f"{out}/TEX_CurlL.png", np.concatenate([np.concatenate([img[r:r + 256, c:c + 256][:, ::-1] for c in range(0, 1024, 256)], 1) for r in range(0, 1024, 256)], 0))

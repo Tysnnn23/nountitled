@@ -67,12 +67,12 @@ class Canvas:
     def fill(s, col): s.c[:] = col; return s
     def mix(s, col, a): a = np.broadcast_to(np.asarray(a, np.float32), len(s.c)); s.c = s.c * (1 - a[:, None]) + np.asarray(col, np.float32) * a[:, None]; return s
     def over(s, plate, P, w=1.): c, a = plate.at(P); return s.mix(c, a * w)
-    def strokes(s, L, base=None):
+    def strokes(s, L, base=None, step=.02):
         """3-D brush strokes [(points, width, colour)], painted in order"""
         from scipy.spatial import cKDTree
         by = []
         for pts, w, col in L:
-            C = curve(np.asarray(pts, float), max(12, int(np.linalg.norm(np.diff(np.asarray(pts, float), axis=0), axis=1).sum() / .02))) if len(pts) > 2 else np.linspace(pts[0], pts[1], 40); t = np.linspace(0, 1, len(C)); by.append((C, w / 2 * np.sin(np.pi * np.clip(t, .0, 1)) ** .8, np.tile(col, (len(C), 1))))
+            C = curve(np.asarray(pts, float), max(12, int(np.linalg.norm(np.diff(np.asarray(pts, float), axis=0), axis=1).sum() / step))) if len(pts) > 2 else np.linspace(pts[0], pts[1], 40); t = np.linspace(0, 1, len(C)); by.append((C, w / 2 * np.sin(np.pi * np.clip(t, .0, 1)) ** .8, np.tile(col, (len(C), 1))))
         C, R, K = [np.concatenate(q) for q in zip(*by)]; d, i = cKDTree(C).query(s.P, k=6, distance_upper_bound=R.max() + .02, workers=4); ok = np.isfinite(d); i = np.where(ok, i, 0); e = np.where(ok, R[i] - d, -1); b = e.argmax(1); r = np.arange(len(b)); return s.mix(K[i[r, b]], np.clip(e[r, b] / .006 + .5, 0, 1))
     def save(s, path, alpha=False, quality=None):
         from scipy.ndimage import distance_transform_edt

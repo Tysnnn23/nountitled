@@ -35,4 +35,4 @@ for _, part in ipairs(model:GetDescendants()) do
 		end
 	end
 end
-print(string.format("Contours réglés : %d / 3, pièces à plat : %d / 17", outlines, painted))
+print(string.format("Contours réglés : %d / 3, pièces à plat : %d / 22", outlines, painted))

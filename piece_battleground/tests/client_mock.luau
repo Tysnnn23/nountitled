@@ -1,0 +1,578 @@
+-- A small Roblox client in memory for the tests: instances checked against the real class database, signals, services,
+-- a clock moved by hand, and the modules of src/ loaded from their files. Nothing here is shipped.
+local fs = require("@lune/fs")
+local luau = require("@lune/luau")
+local roblox = require("@lune/roblox")
+
+local Mock = {}
+local database = roblox.getReflectionDatabase()
+local SOURCE = "src/"
+
+-- Signals --------------------------------------------------------------------------------------------------------------
+local Signal = {}
+Signal.__index = Signal
+Mock.connections = 0
+
+function Mock.signal()
+	return setmetatable({ links = {} }, Signal)
+end
+function Signal.Connect(self, callback)
+	local link = { Connected = true }
+	function link.Disconnect()
+		if link.Connected then
+			link.Connected = false
+			Mock.connections -= 1
+			table.remove(self.links, table.find(self.links, link))
+		end
+	end
+	link.callback = callback
+	table.insert(self.links, link)
+	Mock.connections += 1
+	return link
+end
+function Signal.Once(self, callback)
+	local link
+	link = self:Connect(function(...)
+		link:Disconnect()
+		callback(...)
+	end)
+	return link
+end
+function Signal.Fire(self, ...)
+	for _, link in table.clone(self.links) do
+		if link.Connected then
+			link.callback(...)
+		end
+	end
+end
+
+-- Instances --------------------------------------------------------------------------------------------------------------
+local Instance = {}
+local state = setmetatable({}, { __mode = "k" }) -- instance -> hidden fields
+local methods = {}
+local EVENTS = {
+	ChildAdded = true, ChildRemoved = true, DescendantAdded = true, DescendantRemoving = true, Activated = true,
+	Ended = true, Loaded = true, CharacterAdded = true, CharacterRemoving = true, PreRender = true, Heartbeat = true,
+	OnClientEvent = true, StateChanged = true, Destroying = true,
+}
+local EXTRA = { -- read-only or engine values that a test may set
+	Sound = { IsLoaded = true, TimeLength = 0 },
+	BasePart = { AssemblyLinearVelocity = roblox.Vector3.zero, CFrame = roblox.CFrame.identity, LocalTransparencyModifier = 0, Size = roblox.Vector3.new(2, 2, 1) },
+	Decal = { LocalTransparencyModifier = 0 },
+	ParticleEmitter = { LocalTransparencyModifier = 0 },
+	Humanoid = { Health = 100, Jump = false },
+	Camera = { ViewportSize = roblox.Vector2.new(1280, 720), CameraSubject = false },
+	ScreenGui = { AbsoluteSize = roblox.Vector2.new(1280, 720) },
+	GuiService = { ReducedMotionEnabled = false },
+	UserInputService = { VREnabled = false, TouchEnabled = false, KeyboardEnabled = true, PreferredInput = false },
+	Players = { LocalPlayer = false },
+	Player = { Character = false },
+}
+
+local function isA(class, wanted)
+	while class do
+		if class == wanted then
+			return true
+		end
+		local info = database:GetClass(class)
+		class = info and info.Superclass
+	end
+	return false
+end
+
+local function known(class, property) -- default value, or an error for a name that does not exist
+	local at = class
+	while at do
+		if EXTRA[at] and EXTRA[at][property] ~= nil then
+			return true, EXTRA[at][property] or nil
+		end
+		local info = database:GetClass(at)
+		if info.Properties[property] then
+			return true, database:GetClass(class).DefaultProperties[property]
+		end
+		at = info.Superclass
+	end
+	return false
+end
+
+local function up(item, callback)
+	while item do
+		callback(state[item])
+		item = state[item].parent
+	end
+end
+
+local function setParent(item, parent)
+	local own = state[item]
+	if own.parent == parent then
+		return
+	end
+	assert(not own.isDead or parent == nil, "the parent of a destroyed instance is locked")
+	local all = item:GetDescendants()
+	table.insert(all, 1, item)
+	local old = own.parent
+	if old then
+		for _, moved in all do
+			up(old, function(s)
+				s.events.DescendantRemoving:Fire(moved)
+			end)
+		end
+		own.parent = nil
+		table.remove(state[old].children, table.find(state[old].children, item))
+		state[old].events.ChildRemoved:Fire(item)
+	end
+	own.parent = parent
+	if parent then
+		table.insert(state[parent].children, item)
+		state[parent].events.ChildAdded:Fire(item)
+		for _, moved in all do
+			up(parent, function(s)
+				s.events.DescendantAdded:Fire(moved)
+			end)
+		end
+	end
+end
+
+local meta = {
+	__index = function(item, key)
+		local own = state[item]
+		if key == "Parent" then
+			return own.parent
+		elseif key == "Name" or key == "ClassName" then
+			return own[key]
+		elseif methods[key] then
+			return methods[key]
+		elseif own.extra[key] ~= nil then
+			return own.extra[key]
+		elseif EVENTS[key] then
+			return own.events[key]
+		elseif own.values[key] ~= nil then
+			return own.values[key]
+		end
+		local isKnown, default = known(own.ClassName, key)
+		if isKnown then
+			if key == "Position" and isA(own.ClassName, "BasePart") then
+				return item.CFrame.Position
+			end
+			return default
+		end
+		local child = methods.FindFirstChild(item, key)
+		return child or error(`{key} is not a valid member of {own.ClassName} "{own.Name}"`, 2)
+	end,
+	__newindex = function(item, key, value)
+		local own = state[item]
+		if key == "Parent" then
+			setParent(item, value)
+		elseif key == "Name" then
+			own.Name = value
+		else
+			assert(known(own.ClassName, key), `{key} is not a valid member of {own.ClassName}`)
+			own.values[key] = value
+		end
+	end,
+	__tostring = function(item)
+		return state[item].Name
+	end,
+}
+
+function Instance.new(class)
+	assert(database:GetClass(class), `unknown class {class}`)
+	local item = setmetatable({}, meta)
+	local events = setmetatable({}, {
+		__index = function(all, name)
+			all[name] = Mock.signal()
+			return all[name]
+		end,
+	})
+	state[item] = { Name = class, ClassName = class, children = {}, values = {}, attributes = {}, events = events, extra = {} }
+	return item
+end
+Mock.Instance = Instance
+function Mock.extend(item, members) -- methods of a service, for instance
+	for name, member in members do
+		state[item].extra[name] = member
+	end
+	return item
+end
+function Mock.values(item)
+	return state[item].values
+end
+
+function methods.IsA(item, class)
+	return isA(state[item].ClassName, class)
+end
+function methods.GetChildren(item)
+	return table.clone(state[item].children)
+end
+function methods.GetDescendants(item)
+	local all = {}
+	local function walk(at)
+		for _, child in state[at].children do
+			table.insert(all, child)
+			walk(child)
+		end
+	end
+	walk(item)
+	return all
+end
+function methods.FindFirstChild(item, name)
+	for _, child in state[item].children do
+		if state[child].Name == name then
+			return child
+		end
+	end
+	return nil
+end
+function methods.WaitForChild(item, name)
+	return methods.FindFirstChild(item, name)
+end
+function methods.FindFirstChildOfClass(item, class)
+	for _, child in state[item].children do
+		if state[child].ClassName == class then
+			return child
+		end
+	end
+	return nil
+end
+function methods.FindFirstAncestorOfClass(item, class)
+	local at = state[item].parent
+	while at and state[at].ClassName ~= class do
+		at = state[at].parent
+	end
+	return at
+end
+function methods.IsDescendantOf(item, other)
+	local at = state[item].parent
+	while at do
+		if at == other then
+			return true
+		end
+		at = state[at].parent
+	end
+	return false
+end
+function methods.GetAttribute(item, name)
+	return state[item].attributes[name]
+end
+function methods.SetAttribute(item, name, value)
+	if state[item].attributes[name] ~= value then
+		state[item].attributes[name] = value
+		state[item].events["@" .. name]:Fire()
+	end
+end
+function methods.GetAttributeChangedSignal(item, name)
+	return state[item].events["@" .. name]
+end
+function methods.Destroy(item)
+	local own = state[item]
+	if own.isDead then
+		return
+	end
+	for _, child in table.clone(own.children) do
+		child:Destroy()
+	end
+	setParent(item, nil)
+	own.isDead = true
+	for _, signal in own.events do
+		for _, link in table.clone(signal.links) do
+			link:Disconnect()
+		end
+	end
+end
+function methods.Play(item)
+	state[item].values.Playing = true
+end
+function methods.Stop(item)
+	state[item].values.Playing = false
+end
+
+function Mock.make(class, name, parent, values)
+	local item = Instance.new(class)
+	item.Name = name
+	for key, value in values or {} do
+		item[key] = value
+	end
+	item.Parent = parent
+	return item
+end
+
+-- The same object for the same item, as in Roblox, and the enum that the library of lune does not know yet.
+Mock.Enum = setmetatable({ PreferredInput = { Touch = "Touch", Gamepad = "Gamepad", KeyboardAndMouse = "KeyboardAndMouse" } }, {
+	__index = function(enums, name)
+		enums[name] = setmetatable({}, {
+			__index = function(items, item)
+				items[item] = roblox.Enum[name][item]
+				return items[item]
+			end,
+		})
+		return enums[name]
+	end,
+})
+
+-- CFrame.lookAt of lune 0.10.4 mirrors the Z axis, and lookAlong is missing: both are rebuilt here.
+Mock.CFrame = setmetatable({
+	lookAlong = function(at, direction)
+		local look = direction.Unit
+		return roblox.CFrame.new(at) * roblox.CFrame.fromOrientation(math.asin(look.Y), math.atan2(-look.X, -look.Z), 0)
+	end,
+	lookAt = function(at, target)
+		return Mock.CFrame.lookAlong(at, target - at)
+	end,
+}, { __index = roblox.CFrame })
+
+-- World -------------------------------------------------------------------------------------------------------------------
+-- fakes: { ["Rig"] = module table } replace files of src/.
+function Mock.client(fakes)
+	local client = { now = 1000, bound = {}, warnings = {}, requests = {}, binds = {}, walls = nil, ground = true }
+	local make, extend = Mock.make, Mock.extend
+	local game = Instance.new("DataModel")
+	local services = {}
+	local function service(class, members)
+		services[class] = extend(make(class, class, game), members or {})
+		return services[class]
+	end
+	local workspace = extend(make("Workspace", "Workspace", game), {
+		GetServerTimeNow = function()
+			return client.now
+		end,
+		Spherecast = function(_, from, radius, direction)
+			local hit = client.walls and client.walls(from, direction.Unit, direction.Magnitude, radius)
+			return hit and { Distance = hit } or nil
+		end,
+		Raycast = function()
+			return if client.ground then {} else nil
+		end,
+	})
+	services.Workspace = workspace
+	client.camera = make("Camera", "Camera", workspace, { CameraType = roblox.Enum.CameraType.Custom, FieldOfView = 70 })
+	workspace.CurrentCamera = client.camera
+
+	local players = service("Players", {
+		GetPlayers = function(all)
+			local list = {}
+			for _, child in all:GetChildren() do
+				table.insert(list, child)
+			end
+			return list
+		end,
+	})
+	client.player = make("Player", "Moi", players)
+	players.LocalPlayer = client.player
+	make("PlayerGui", "PlayerGui", client.player)
+	make("Backpack", "Backpack", client.player)
+	make("PlayerScripts", "PlayerScripts", client.player)
+
+	local run = service("RunService", {
+		BindToRenderStep = function(_, name, priority, callback)
+			client.bound[name] = { priority = priority, callback = callback }
+		end,
+		UnbindFromRenderStep = function(_, name)
+			client.bound[name] = nil
+		end,
+	})
+	service("GuiService")
+	service("UserInputService")
+	service("ContentProvider", { PreloadAsync = function() end })
+	service("ContextActionService", {
+		BindAction = function(_, name, callback)
+			client.binds[name] = callback
+		end,
+		BindActionAtPriority = function(_, name, callback)
+			client.binds[name] = callback
+		end,
+		UnbindAction = function(_, name)
+			client.binds[name] = nil
+		end,
+	})
+	client.bag = true
+	service("StarterGui", {
+		GetCoreGuiEnabled = function()
+			return client.bag
+		end,
+		SetCoreGuiEnabled = function(_, _, isOn)
+			client.bag = isOn
+		end,
+	})
+
+	-- the files of src/ as instances
+	local files = {}
+	local function mount(path, parent)
+		for _, name in fs.readDir(path) do
+			local full = path .. "/" .. name
+			if fs.isDir(full) then
+				mount(full, make("Folder", name, parent))
+			elseif name:match("%.luau$") and not name:match("^init%.") then
+				local class = if name:match("%.client") then "LocalScript" else "ModuleScript"
+				files[make(class, (name:gsub("%.%a+%.luau$", ""):gsub("%.luau$", "")), parent)] = full
+			elseif name:match("%.remote$") then
+				extend(make("RemoteEvent", (name:gsub("%.remote$", "")), parent), {
+					FireServer = function(_, ...)
+						table.insert(client.requests, { ... })
+					end,
+				})
+			end
+		end
+	end
+	local storage = service("ReplicatedStorage")
+	client.shared = make("Folder", "Transformation", storage)
+	mount(SOURCE .. "ReplicatedStorage/Transformation", client.shared)
+	client.scripts = make("LocalScript", "TransformationClient", client.player.PlayerScripts)
+	mount(SOURCE .. "StarterPlayerScripts/TransformationClient", client.scripts)
+	for name in fakes or {} do
+		local parent = if name == "Fx" then client.scripts else client.shared
+		if not parent:FindFirstChild(name) then
+			make("ModuleScript", name, parent)
+		end
+	end
+
+	extend(game, {
+		GetService = function(_, name)
+			return services[name] or error(`service {name} is not in the mock`)
+		end,
+		IsLoaded = function()
+			return true
+		end,
+	})
+	local environment = {
+		game = game,
+		workspace = workspace,
+		Instance = Instance,
+		UserSettings = function()
+			return {
+				GetService = function()
+					return { SavedQualityLevel = { Value = 0 } }
+				end,
+			}
+		end,
+		RaycastParams = {
+			new = function()
+				return {}
+			end,
+		},
+		os = {
+			clock = function()
+				return client.now
+			end,
+		},
+		task = {
+			spawn = function(callback, ...)
+				callback(...)
+			end,
+			defer = function(callback, ...)
+				callback(...)
+			end,
+		},
+		warn = function(...)
+			table.insert(client.warnings, table.concat({ ... }, " "))
+		end,
+		typeof = function(value)
+			return if type(value) == "table" and state[value] then "Instance" else typeof(value)
+		end,
+	}
+	for name, value in roblox do
+		if environment[name] == nil then
+			environment[name] = value
+		end
+	end
+	environment.Enum, environment.CFrame = Mock.Enum, Mock.CFrame
+	local loaded = {}
+	function environment.require(module)
+		local name = state[module].Name
+		if fakes and fakes[name] then
+			return fakes[name]
+		end
+		if loaded[module] == nil then
+			local own = setmetatable({ script = module }, { __index = environment })
+			local code = fs.readFile(files[module] or error(`no file for {name}`))
+			local scope = setmetatable({}, { __index = own })
+			for key, value in environment do
+				scope[key] = value
+			end
+			scope.script = module
+			loaded[module] = luau.load(code, { debugName = name, environment = scope, injectGlobals = true })()
+		end
+		return loaded[module]
+	end
+	client.game, client.workspace, client.run = game, workspace, run
+	client.require = environment.require
+	function client.module(name)
+		return environment.require(client.scripts:FindFirstChild(name) or client.shared:FindFirstChild(name))
+	end
+
+	-- One frame: undo, the camera scripts of the game, our step. orbit() is the player's own camera.
+	client.look = Mock.CFrame.lookAt(roblox.Vector3.new(0, 9, 12), roblox.Vector3.new(0, 5, 0))
+	client.focus = roblox.CFrame.new(0, 5, 0)
+	client.plain = client.look
+	client.camera.CFrame = client.look
+	client.drift = 0
+	function client.frame(dt)
+		client.now += dt
+		local steps = {}
+		for _, entry in client.bound do
+			table.insert(steps, entry)
+		end
+		table.insert(steps, {
+			priority = 200,
+			callback = function() -- like the default camera, it reads the last frame back before writing
+				client.drift = math.max(client.drift, (client.camera.CFrame.Position - client.plain.Position).Magnitude,
+					(client.camera.CFrame.LookVector - client.plain.LookVector).Magnitude, math.abs(client.camera.FieldOfView - 70))
+				client.plain = client.look
+				client.camera.CFrame = client.look
+				client.camera.Focus = client.focus
+			end,
+		})
+		table.sort(steps, function(a, b)
+			return a.priority < b.priority
+		end)
+		for _, entry in steps do
+			entry.callback(dt)
+		end
+		state[run].events.PreRender:Fire(dt)
+		state[run].events.Heartbeat:Fire(dt)
+	end
+
+	-- An R15 body with an accessory, a face, particles and a light.
+	function client.character(who)
+		local model = make("Model", who.Name, nil)
+		local root = make("Part", "HumanoidRootPart", model, { CFrame = roblox.CFrame.new(0, 3, 0), Transparency = 1 })
+		extend(make("Humanoid", "Humanoid", model, { HipHeight = 2, RigType = roblox.Enum.HumanoidRigType.R15, CameraOffset = roblox.Vector3.new(0, 0.25, 0) }), {
+			states = {},
+			GetStateEnabled = function(humanoid, which)
+				return humanoid.states[which] ~= false
+			end,
+			SetStateEnabled = function(humanoid, which, isOn)
+				humanoid.states[which] = isOn
+			end,
+			GetState = function(humanoid)
+				return state[humanoid].state or Mock.Enum.HumanoidStateType.Running
+			end,
+			ChangeState = function(humanoid, to)
+				state[humanoid].state = to
+			end,
+			UnequipTools = function()
+				for _, child in model:GetChildren() do
+					if child:IsA("Tool") then
+						child.Parent = who.Backpack
+					end
+				end
+			end,
+			EquipTool = function(_, tool)
+				tool.Parent = model
+			end,
+		})
+		for _, name in { "Head", "UpperTorso", "LowerTorso", "LeftUpperArm", "RightUpperArm" } do
+			make("MeshPart", name, model, { CastShadow = name ~= "Head", LocalTransparencyModifier = if name == "LowerTorso" then 0.25 else 0 })
+		end
+		make("Decal", "face", model.Head)
+		make("ParticleEmitter", "Sparkle", make("Attachment", "Spot", model.UpperTorso))
+		make("PointLight", "Glow", root, { Enabled = true })
+		make("Part", "Handle", make("Accessory", "Hat", model))
+		model.Parent = workspace
+		who.Character = model
+		state[who].events.CharacterAdded:Fire(model)
+		return model
+	end
+	return client
+end
+
+return Mock

@@ -19,9 +19,14 @@
   "Straw_Hat_Band": 240,
   "Ink_Body": 12900,
   "Ink_Limbs": 16000,
-  "Ink_Clothes": 13200
+  "Ink_Clothes": 13200,
+  "Torso_Bare": 4200,
+  "Arm_R_Bare": 5800,
+  "Arm_L_Bare": 7000,
+  "Leg_R_Bare": 1600,
+  "Leg_L_Bare": 1600
  },
- "total": 86739,
+ "total": 106939,
  "bones": [
   "Root",
   "LowerTorso",
@@ -45,6 +50,9 @@
   "RightUpperLeg",
   "RightLowerLeg",
   "RightFoot",
+  "RightLegVolume1",
+  "RightLegVolume2",
+  "RightLegVolume3",
   "LeftUpperArm",
   "LeftLowerArm",
   "LeftHand",
@@ -58,6 +66,9 @@
   "LeftUpperLeg",
   "LeftLowerLeg",
   "LeftFoot",
+  "LeftLegVolume1",
+  "LeftLegVolume2",
+  "LeftLegVolume3",
   "SashTail1",
   "SashTail2",
   "SashTail3"

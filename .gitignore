@@ -3,3 +3,4 @@ __pycache__/
 *.blend1
 fighter/cache/
 fighter/*/cache/
+piece_battleground/sourcemap.json

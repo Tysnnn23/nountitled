@@ -1,0 +1,859 @@
+--!strict
+-- The body of the fighter: a copy of the imported model, posed by code on every client. Poses.luau says what to do, this file turns
+-- it into Bone.Transform. All the maths happen in "design space": right +X, up +Y, forward -Z, feet on y = 0, 9.4 units high at rest,
+-- whatever turn, size or bone axes the importer chose. A pose is then a rigid move ("skin") from the rest body to the posed body,
+-- one per bone name: bones that exist several times (one set in each mesh) all receive the same one.
+--
+-- Following the player: every part of the copy is ANCHORED and placed from HumanoidRootPart.CFrame once per frame, before rendering.
+-- That is as exact as a weld (same frame, no lag) and, unlike a weld, it can never act on the player: no shared assembly, no mass,
+-- no rebuild of the joints each time the growth resizes the meshes.
+local Workspace = game:GetService("Workspace")
+
+local Config = require(script.Parent.Config)
+local Timeline = require(script.Parent.Timeline)
+local Poses = require(script.Parent.Poses)
+
+local Rig = {}
+Rig.__index = Rig
+
+export type Motion = { speed: number, forward: number, right: number, vertical: number, grounded: boolean }
+
+local v = Vector3.new
+local clamp, max, min, rad = math.clamp, math.max, math.min, math.rad
+local smooth = Timeline.smooth
+
+-- ------------------------------------------------------------------ facts about the mesh, in design space
+local NEEDED = { "LowerTorso", "UpperTorso", "Head", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperLeg", "RightLowerLeg", "RightFoot", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot" }
+local REST_PELVIS_HEIGHT = 2.47831
+local REST_SHOULDERS = v(2.62, -1.97, -0.13) -- left shoulder to right shoulder
+-- The body was modelled in the middle of a jump: these are the directions its trunk, head and feet have at rest.
+local function axes(right: Vector3, back: Vector3): CFrame
+	local x = right.Unit
+	local y = back:Cross(x).Unit
+	return CFrame.fromMatrix(Vector3.zero, x, y, x:Cross(y))
+end
+local REST_HIPS = axes(v(0.9925, -0.09, 0.02), v(0.0121, 0.3166, 0.9485))
+local REST_CHEST = axes(v(0.9972, 0.0663, -0.0348), v(0.0121, 0.3166, 0.9485))
+local REST_HEAD = axes(v(0.9428, -0.2773, 0.185), v(-0.0743, 0.3661, 0.9276))
+local HEAD_CENTRE = v(0.22, 6.14, -1.58)
+local REST_SOLE = {
+	Right = axes(v(1, -0.09, -0.03), v(0.065, 0.455, 0.888)),
+	Left = axes(v(0.82, 0.55, 0.14), v(-0.365, 0.32, 0.874)),
+}
+-- What touches the ground, seen from the ankle, foot flat: heel, ball, toes.
+local HEEL, BALL, TOES = v(0, -0.26, 0.22), v(0, -0.26, -0.45), v(0, -0.27, -0.74)
+local MOUTH = v(0.1, 5.7, -1.86)
+local FOREARM = 0.72 -- thickness of the forearm at its final size
+local FIST_LENGTH = 0.95 -- wrist to the middle of the fist
+
+-- ------------------------------------------------------------------ small maths
+local function frame(a: Vector3): CFrame -- (lean forward, turn left, tilt right) in degrees
+	return CFrame.Angles(0, rad(a.Y), 0) * CFrame.Angles(-rad(a.X), 0, 0) * CFrame.Angles(0, 0, -rad(a.Z))
+end
+
+-- The shortest rotation that brings the unit vector a onto the unit vector b.
+local function swing(a: Vector3, b: Vector3): CFrame
+	local w = 1 + a:Dot(b)
+	if w < 1e-4 then
+		local side = if math.abs(a.X) < 0.8 then v(1, 0, 0) else v(0, 1, 0)
+		return CFrame.fromAxisAngle(a:Cross(side).Unit, math.pi)
+	end
+	local c = a:Cross(b)
+	local k = 1 / math.sqrt(c:Dot(c) + w * w)
+	return CFrame.new(0, 0, 0, c.X * k, c.Y * k, c.Z * k, w * k)
+end
+
+-- Axes of a limb that bends like a hinge: y along the limb, x across.
+local function hinge(along: Vector3, across: Vector3): CFrame
+	local x = across - along * across:Dot(along)
+	x = if x.Magnitude > 1e-4 then x.Unit else along:Cross(v(0.3, 0.2, 0.93)).Unit
+	return CFrame.fromMatrix(Vector3.zero, x, along, x:Cross(along))
+end
+
+local function about(pivot: Vector3, rotation: CFrame, rest: Vector3): CFrame -- turns the rest body around a joint and carries the joint to pivot
+	return CFrame.new(pivot) * rotation * CFrame.new(-rest)
+end
+
+-- ------------------------------------------------------------------ overlap: something heavy held by a spring, in world space
+type Spring = { place: Vector3?, last: Vector3, velocity: Vector3, offset: Vector3 }
+local function spring(): Spring
+	return { place = nil, last = Vector3.zero, velocity = Vector3.zero, offset = Vector3.zero }
+end
+local function follow(s: Spring, anchor: Vector3, frequency: number, damping: number, dt: number): Vector3
+	local place = s.place
+	if not place or (anchor - s.last).Magnitude > 12 then -- first frame, teleport
+		s.place, s.last, s.velocity, s.offset = anchor, anchor, Vector3.zero, Vector3.zero
+		return Vector3.zero
+	end
+	if dt > 0 then
+		local d, k = 2 * damping * frequency * dt, frequency * frequency * dt
+		s.velocity = (s.velocity - s.offset * k + (anchor - s.last) * (d / dt) + (anchor - s.last) * k) / (1 + d + k * dt) -- implicit: stable at any frame rate
+		s.place = place + s.velocity * dt
+		s.last = anchor
+		s.offset = s.place :: Vector3 - anchor
+	end
+	return s.offset
+end
+
+-- ------------------------------------------------------------------ reading the import
+type Link = { name: string, parent: string?, rest: CFrame, inverse: CFrame, bones: { Bone } } -- bones that share name, parent and rest place
+type Ring = { centre: string, names: { string }, middle: Vector3, arms: { Vector3 } }
+
+local RINGS = { -- centre bone -> volume bones
+	{ "UpperTorso", "TorsoVolume", 3 },
+	{ "RightUpperArm", "RightArmVolume", 3 },
+	{ "LeftUpperArm", "LeftArmVolume", 3 },
+	{ "RightHand", "RightFist", 4 },
+	{ "LeftHand", "LeftFist", 4 },
+	{ "RightUpperLeg", "RightLegVolume", 3 },
+	{ "LeftUpperLeg", "LeftLegVolume", 3 },
+} :: { { any } }
+
+local function restWorld(bone: Instance): CFrame? -- rest place in the world, without any Transform
+	local parent = bone.Parent
+	if not parent then
+		return nil
+	elseif parent:IsA("BasePart") then
+		return parent.CFrame * (bone :: Bone).CFrame
+	elseif parent:IsA("Bone") then
+		local base = restWorld(parent)
+		return if base then base * (bone :: Bone).CFrame else nil
+	end
+	return (bone :: Bone).CFrame
+end
+
+local function near(a: CFrame, b: CFrame): boolean
+	return (a.Position - b.Position).Magnitude < 2e-3 and a.XVector:Dot(b.XVector) > 0.99999 and a.YVector:Dot(b.YVector) > 0.99999
+end
+
+type Import = { rest: { [string]: Vector3 }, links: { Link }, parts: { BasePart }, places: { CFrame }, scale: number }
+local function read(model: Model): (Import?, string?)
+	local first: { [string]: CFrame } = {}
+	local found: { { bone: Bone, world: CFrame } } = {}
+	local parts: { BasePart } = {}
+	for _, item in model:GetDescendants() do
+		if item:IsA("Bone") then
+			local world = restWorld(item)
+			if world then
+				table.insert(found, { bone = item, world = world })
+				first[item.Name] = first[item.Name] or world
+			end
+		elseif item:IsA("BasePart") then
+			table.insert(parts, item)
+		end
+	end
+	for _, name in NEEDED do
+		if not first[name] then
+			return nil, name
+		end
+	end
+	-- upright axis from the root to the pelvis, facing from the shoulders
+	local pelvis = first.LowerTorso.Position
+	local up = Vector3.yAxis
+	if first.Root and (pelvis - first.Root.Position).Magnitude > 1e-3 then
+		local axis = (pelvis - first.Root.Position).Unit
+		up = if axis.Y > 0.9986 then up else axis
+	end
+	local across = first.RightUpperArm.Position - first.LeftUpperArm.Position
+	local flat = across - up * across:Dot(up)
+	if flat.Magnitude < 1e-3 then
+		return nil, "RightUpperArm"
+	end
+	local scale = across.Magnitude / REST_SHOULDERS.Magnitude
+	local right = flat.Unit
+	local base = CFrame.fromMatrix(pelvis - up * REST_PELVIS_HEIGHT * scale, right, up, right:Cross(up)) * CFrame.Angles(0, math.atan2(REST_SHOULDERS.Z, REST_SHOULDERS.X), 0)
+	local toDesign = base:Inverse()
+	local function design(world: CFrame): CFrame
+		local c = toDesign * world
+		return c.Rotation + c.Position / scale
+	end
+
+	local rest: { [string]: Vector3 } = {}
+	local links: { Link } = {}
+	for _, item in found do
+		local bone, name = item.bone, item.bone.Name
+		local place = design(item.world)
+		rest[name] = rest[name] or place.Position
+		local parent = bone.Parent
+		while parent and parent:IsA("Bone") and not table.find(NEEDED, parent.Name) and not rest[parent.Name] do
+			parent = parent.Parent
+		end
+		local above = if parent and parent:IsA("Bone") then parent.Name else nil
+		local group: Link? = nil
+		for _, link in links do
+			if link.name == name and link.parent == above and near(link.rest, place) then
+				group = link
+				break
+			end
+		end
+		if group then
+			table.insert(group.bones, bone)
+		else
+			table.insert(links, { name = name, parent = above, rest = place, inverse = place:Inverse(), bones = { bone } })
+		end
+	end
+	local places: { CFrame } = {}
+	for i, part in parts do
+		places[i] = design(part.CFrame)
+	end
+	return { rest = rest, links = links, parts = parts, places = places, scale = scale }, nil
+end
+
+-- ------------------------------------------------------------------ the look: coating and size
+type Coat = { kind: string, painted: BasePart?, bare: BasePart? }
+local COATS = {
+	{ "arms", "Arm_R_Transformed", "Arm_R_Bare" },
+	{ "arms", "Arm_L_Transformed", "Arm_L_Bare" },
+	{ "legs", "Leg_R_Transformed", "Leg_R_Bare" },
+	{ "legs", "Leg_L_Transformed", "Leg_L_Bare" },
+	{ "marks", "Body_Torso", "Torso_Bare" },
+}
+
+-- Size of each muscle group before the growth, as a share of the final one.
+local SLIM = { torso = 0.66, arms = 0.62, fists = 0.6, legs = 0.72 }
+
+export type Rig = typeof(setmetatable(
+	{} :: {
+		model: Model,
+		root: BasePart,
+		humanoid: Humanoid?,
+		rest: { [string]: Vector3 },
+		links: { Link },
+		parts: { BasePart },
+		places: { CFrame },
+		frames: { CFrame },
+		unit: number, -- ScaleTo value that gives the design size
+		size: number, -- current size, 1 = final
+		applied: number, -- size the meshes really have
+		rings: { [string]: Ring },
+		coats: { Coat },
+		coat: { [string]: number },
+		skin: { [string]: CFrame },
+		points: { [string]: Vector3 },
+		dirs: { [string]: Vector3 },
+		springs: { [string]: Spring },
+		grown: { torso: number, rightArm: number, leftArm: number, rightFist: number, leftFist: number, legs: number },
+		pose: Poses.Pose,
+		other: Poses.Pose,
+		gap: Poses.Pose,
+		gapAge: number,
+		mode: string,
+		beat: number,
+		phase: number,
+		stride: number,
+		speed: number,
+		share: number,
+		way: Vector3,
+		airTime: number,
+		falling: number,
+		landAge: number,
+		landForce: number,
+		wait: number,
+		shown: number,
+		present: boolean,
+		landed: number,
+		ground: CFrame,
+		dead: boolean,
+	},
+	Rig
+))
+
+local function facts(rest: { [string]: Vector3 })
+	local dirs: { [string]: Vector3 } = {}
+	for _, side in { "Right", "Left" } do
+		dirs[side .. "Arm"] = (rest[side .. "LowerArm"] - rest[side .. "UpperArm"]).Unit
+		dirs[side .. "Fore"] = (rest[side .. "Hand"] - rest[side .. "LowerArm"]).Unit
+		dirs[side .. "Thigh"] = (rest[side .. "LowerLeg"] - rest[side .. "UpperLeg"]).Unit
+		dirs[side .. "Shin"] = (rest[side .. "Foot"] - rest[side .. "LowerLeg"]).Unit
+		dirs[side .. "Knee"] = dirs[side .. "Thigh"]:Cross(dirs[side .. "Shin"]).Unit
+	end
+	dirs.LeftElbow = dirs.LeftArm:Cross(dirs.LeftFore).Unit
+	local rings: { [string]: Ring } = {}
+	for _, info in RINGS do
+		local centre, prefix, count = info[1] :: string, info[2] :: string, info[3] :: number
+		local names, sum = {}, Vector3.zero
+		for i = 1, count do
+			local place = rest[prefix .. i]
+			if place then
+				table.insert(names, prefix .. i)
+				sum += place
+			end
+		end
+		if #names == count then
+			-- three bones: a ring around the limb, which swells from its own middle; four bones: a fist, which swells from the wrist
+			local middle = if count == 3 then sum / count else rest[centre]
+			local arms = {}
+			for i, name in names do
+				arms[i] = rest[name] - middle
+			end
+			rings[prefix] = { centre = centre, names = names, middle = middle, arms = arms }
+		end
+	end
+	return dirs, rings
+end
+
+function Rig.new(template: Model, character: Model): Rig?
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return nil
+	end
+	local model = template:Clone()
+	for _, item in model:GetDescendants() do
+		if item:IsA("JointInstance") or item:IsA("WeldConstraint") or item:IsA("Constraint") or item:IsA("LuaSourceContainer") or item:IsA("Humanoid") or item:IsA("AnimationController") or item:IsA("Animator") then
+			item:Destroy() -- an Animator would overwrite the bones, a joint would hold the parts back
+		end
+	end
+	local import, missing = read(model)
+	if not import or #import.parts == 0 then
+		warn(`[Transformation] Le modèle « {template.Name} » n'est pas utilisable : os « {missing or "MeshPart"} » introuvable. Réimportez le FBX avec son squelette.`)
+		model:Destroy()
+		return nil
+	end
+	local seen: Import = import
+	for _, part in seen.parts do
+		part.Anchored = true
+		part.CanCollide = false
+		part.CanTouch = false
+		part.CanQuery = false
+		part.Massless = true
+		part.LocalTransparencyModifier = 1
+	end
+	local coats: { Coat } = {}
+	local function mesh(name: string): BasePart?
+		for _, part in seen.parts do
+			if part.Name == name then
+				return part
+			end
+		end
+		return nil
+	end
+	for _, info in COATS do
+		table.insert(coats, { kind = info[1], painted = mesh(info[2]), bare = mesh(info[3]) })
+	end
+	local dirs, rings = facts(seen.rest)
+	local springs: { [string]: Spring } = {}
+	for _, name in { "Belly", "Arms", "Hat", "Jacket", "Tail1", "Tail2", "Tail3" } do
+		springs[name] = spring()
+	end
+	local self: Rig = setmetatable({
+		model = model,
+		root = root,
+		humanoid = character:FindFirstChildOfClass("Humanoid"),
+		rest = seen.rest,
+		links = seen.links,
+		parts = seen.parts,
+		places = seen.places,
+		frames = table.create(#seen.parts, CFrame.identity),
+		unit = model:GetScale() / seen.scale,
+		size = Config.Look.StartScale,
+		applied = 0,
+		rings = rings,
+		coats = coats,
+		coat = {},
+		skin = {},
+		points = {},
+		dirs = dirs,
+		springs = springs,
+		grown = { torso = 1, rightArm = 1, leftArm = 1, rightFist = 1, leftFist = 1, legs = 1 },
+		pose = Poses.new(),
+		other = Poses.new(),
+		gap = Poses.new(),
+		gapAge = math.huge,
+		mode = "",
+		beat = 0,
+		phase = 0,
+		stride = 0,
+		speed = 0,
+		share = 0,
+		way = v(0, 0, -1),
+		airTime = 0,
+		falling = 0,
+		landAge = math.huge,
+		landForce = 0,
+		wait = 0,
+		shown = 1,
+		present = false,
+		landed = 0,
+		ground = CFrame.identity,
+		dead = false,
+	}, Rig) :: any
+	self:_ground()
+	Poses.transformation(Timeline.SWAP, self.pose)
+	self:_look(Timeline.SWAP)
+	self:_resize()
+	self:_solve(0)
+	self:_apply()
+	model.Name = "Fighter_" .. character.Name
+	model.Parent = Workspace -- still hidden
+	self:_place()
+	return self
+end
+
+-- ------------------------------------------------------------------ where and how big
+function Rig._ground(self: Rig)
+	local root, humanoid = self.root, self.humanoid
+	local height = if humanoid then humanoid.HipHeight + (if humanoid.RigType == Enum.HumanoidRigType.R6 then 2 else 0) else 2
+	self.ground = root.CFrame * CFrame.new(0, -(height + root.Size.Y / 2), 0)
+end
+
+-- Model:ScaleTo is the only way to resize skinned meshes together with their bones. It visits every instance, so it is called in steps
+-- of 0.4 % (about 14 times per second during the growth, never afterwards); the eye cannot see them.
+function Rig._resize(self: Rig)
+	local step = math.abs(self.size - self.applied)
+	if step == 0 or (step < 0.004 * self.size and self.size ~= 1) then
+		return
+	end
+	self.applied = self.size
+	self.model:ScaleTo(self.size * self.unit)
+end
+
+function Rig._place(self: Rig)
+	if self.dead then
+		return
+	end
+	local ground, size, frames = self.ground, self.applied, self.frames
+	for i, place in self.places do
+		frames[i] = ground * (place.Rotation + place.Position * size)
+	end
+	Workspace:BulkMoveTo(self.parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
+end
+
+-- ------------------------------------------------------------------ colours and muscles at time t of the 9 seconds
+function Rig._fade(self: Rig, kind: string, share: number)
+	local old = self.coat[kind]
+	if old == share or (old and math.abs(old - share) < 0.004 and share > 0 and share < 1) then
+		return
+	end
+	self.coat[kind] = share
+	for _, coat in self.coats do
+		if coat.kind == kind then
+			local painted, bare = coat.painted, coat.bare
+			if painted then
+				painted.Transparency = if bare then 1 - share else 0
+			end
+			if bare then
+				bare.Transparency = if share >= 1 and painted then 1 else 0
+			end
+		end
+	end
+end
+
+function Rig._look(self: Rig, t: number)
+	local done = t >= Timeline.DURATION
+	local growth, grown = Timeline.growth(t), self.grown
+	-- the bitten arm takes the air first, and far too much of it; the other arm follows, then everything settles
+	local early = Timeline.growth(t + 0.35 * (1 - smooth(2, 3.4, t)))
+	local balloon = smooth(1, 1.75, t) * (1 - smooth(1.9, 2.9, t))
+	local chest = smooth(1.7, 2.3, t) * (1 - smooth(2.4, 3.2, t))
+	local legs = smooth(2.2, 2.7, t) * (1 - smooth(2.8, 3.5, t))
+	grown.torso = SLIM.torso + (1 - SLIM.torso) * growth.chest + 0.14 * chest
+	grown.rightArm = SLIM.arms + (1 - SLIM.arms) * growth.arms + 0.1 * chest
+	grown.leftArm = SLIM.arms + (1 - SLIM.arms) * early.arms + 0.55 * balloon
+	grown.rightFist = SLIM.fists + (1 - SLIM.fists) * growth.fists
+	grown.leftFist = SLIM.fists + (1 - SLIM.fists) * early.fists + 0.35 * balloon
+	grown.legs = SLIM.legs + (1 - SLIM.legs) * growth.legs + 0.16 * legs
+	self.size = if done then 1 else Config.Look.StartScale + (1 - Config.Look.StartScale) * growth.scale
+	self:_fade("arms", Timeline.coatArms(t))
+	self:_fade("legs", Timeline.coatLegs(t))
+	self:_fade("marks", Timeline.marks(t))
+end
+
+-- ------------------------------------------------------------------ pose -> skin of every bone
+local function swollen(ring: Ring?, p: Vector3, width: number, depth: number): Vector3 -- a joint carried by the swelling of the trunk
+	if not ring then
+		return p
+	end
+	local axis = REST_CHEST.YVector
+	local d = p - ring.middle
+	local along = axis * d:Dot(axis)
+	local z = REST_CHEST.ZVector * d:Dot(REST_CHEST.ZVector)
+	return ring.middle + along + z * depth + (d - along - z) * width
+end
+
+function Rig._swell(self: Rig, prefix: string, width: number, depth: number, shift: Vector3)
+	local ring = self.rings[prefix]
+	if not ring then
+		return
+	end
+	local base = self.skin[ring.centre]
+	for i, name in ring.names do
+		local arm = ring.arms[i]
+		local move
+		if width == depth then
+			move = arm * (width - 1)
+		else
+			local z = REST_CHEST.ZVector
+			local deep = z * arm:Dot(z)
+			move = (arm - deep) * (width - 1) + deep * (depth - 1)
+		end
+		self.skin[name] = base * CFrame.new(move + shift)
+	end
+end
+
+function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vector3)
+	local rest, skin, dirs, pose, points = self.rest, self.skin, self.dirs, self.pose, self.points
+	local right = side == "Right"
+	local upper: Vector3 = if right then pose.RArm else pose.LArm
+	local fore: Vector3 = if right then pose.RFore else pose.LFore
+	local twist: Vector3 = if right then pose.RTwist else pose.LTwist
+	upper = (upper.Unit + lag * 0.5).Unit
+	fore = (fore.Unit + lag).Unit
+	-- the shoulder goes up with the arm; the left one was modelled raised, so it mostly comes down
+	local local_ = turn:VectorToObjectSpace(upper)
+	local lift = smooth(-0.55, 0.75, local_.Y)
+	local joint = swollen(self.rings.TorsoVolume, rest[side .. "UpperArm"], self.grown.torso * pose.Torso.X, self.grown.torso * pose.Torso.Z)
+	local natural = if right then v(0.1 * lift, 0.15 + 0.95 * lift, 0) else v(0.25 * (1 - lift), -1 * (1 - lift), -0.1 * (1 - lift))
+	local shoulder = chest * joint + turn * natural + (if right then pose.RShoulder else pose.LShoulder)
+
+	local bite = pose.Bite.X
+	if not right and bite > 0.001 then -- the forearm stays in the mouth: shoulder, elbow and mouth make a triangle, the pose only chooses where the elbow goes
+		local mouth = skin.Head * MOUTH + turn * REST_CHEST * v(0, -0.05, -0.55 * FOREARM * self.grown.leftArm)
+		local way = mouth - shoulder
+		local a, b = (rest.LeftLowerArm - rest.LeftUpperArm).Magnitude, pose.Bite.Y
+		local far = clamp(way.Magnitude, a - b + 0.02, a + b - 0.02)
+		local along = way.Unit
+		local outward = upper - along * upper:Dot(along)
+		local near_ = (a * a - b * b + far * far) / (2 * far)
+		local elbow = shoulder + along * near_ + outward.Unit * math.sqrt(max(a * a - near_ * near_, 0))
+		upper = upper:Lerp((elbow - shoulder).Unit, bite).Unit
+		fore = fore:Lerp((mouth - elbow).Unit, bite).Unit
+	end
+
+	local upperTurn: CFrame
+	local foreTurn: CFrame
+	if right then
+		upperTurn = CFrame.fromAxisAngle(upper, rad(twist.X)) * swing(turn * dirs.RightArm, upper) * turn
+		foreTurn = CFrame.fromAxisAngle(fore, rad(twist.Y)) * swing(upperTurn * dirs.RightFore, fore) * upperTurn
+	else
+		local across = upper:Cross(fore)
+		upperTurn = hinge(upper, across) * hinge(dirs.LeftArm, dirs.LeftElbow):Inverse()
+		foreTurn = CFrame.fromAxisAngle(fore, rad(twist.Y)) * hinge(fore, across) * hinge(dirs.LeftFore, dirs.LeftElbow):Inverse()
+	end
+	local name = side .. "UpperArm"
+	skin[name] = about(shoulder, upperTurn, rest[name])
+	local elbow = skin[name] * rest[side .. "LowerArm"]
+	local low = about(elbow, foreTurn, rest[side .. "LowerArm"])
+	skin[side .. "LowerArm"] = low
+	skin[side .. "Hand"] = low
+	local grown = self.grown
+	local fist = (if right then grown.rightFist * pose.Fists.X else grown.leftFist * pose.Fists.Y)
+	self:_swell(side .. "ArmVolume", if right then grown.rightArm * pose.Arms.X else grown.leftArm * pose.Arms.Y, if right then grown.rightArm * pose.Arms.X else grown.leftArm * pose.Arms.Y, Vector3.zero)
+	self:_swell(side .. "Fist", fist, fist, Vector3.zero)
+	points[side .. "Shoulder"] = shoulder
+	points[side .. "Elbow"] = elbow
+	points[side .. "Fist"] = low * rest[side .. "Hand"] + fore * (FIST_LENGTH * fist)
+end
+
+function Rig._leg(self: Rig, side: string, hips: CFrame, lift: Vector3)
+	local rest, skin, dirs, pose = self.rest, self.skin, self.dirs, self.pose
+	local right = side == "Right"
+	local place = (if right then pose.RFoot else pose.LFoot) + lift
+	local sole: Vector3 = if right then pose.RSole else pose.LSole
+	local knee: Vector3 = (if right then pose.RKnee else pose.LKnee).Unit
+	local flat = CFrame.Angles(0, rad(sole.Y), 0) * CFrame.Angles(-rad(sole.X), 0, 0) * CFrame.Angles(0, 0, -rad(sole.Z))
+	-- the lowest point of the foot sits exactly on its place
+	local ball = flat * BALL
+	local low = min(ball.Y, (flat * HEEL).Y, (flat * TOES).Y)
+	local ankle = v(place.X - ball.X, place.Y - low, place.Z - ball.Z)
+
+	local hip = hips * rest[side .. "UpperLeg"]
+	local a = (rest[side .. "LowerLeg"] - rest[side .. "UpperLeg"]).Magnitude
+	local b = (rest[side .. "Foot"] - rest[side .. "LowerLeg"]).Magnitude
+	local way = ankle - hip
+	local reach = clamp(way.Magnitude, math.abs(a - b) + 0.05, (a + b) * 0.995)
+	local along = way.Unit
+	ankle = hip + along * reach
+	local pole = knee - along * knee:Dot(along)
+	pole = if pole.Magnitude > 1e-3 then pole.Unit else along:Cross(v(1, 0, 0)).Unit
+	local near_ = (a * a - b * b + reach * reach) / (2 * reach)
+	local bend = hip + along * near_ + pole * math.sqrt(max(a * a - near_ * near_, 0))
+	local across = pole:Cross(along)
+	local name = side .. "UpperLeg"
+	skin[name] = about(hip, hinge((bend - hip).Unit, across) * hinge(dirs[side .. "Thigh"], dirs[side .. "Knee"]):Inverse(), rest[name])
+	name = side .. "LowerLeg"
+	skin[name] = about(bend, hinge((ankle - bend).Unit, across) * hinge(dirs[side .. "Shin"], dirs[side .. "Knee"]):Inverse(), rest[name])
+	name = side .. "Foot"
+	skin[name] = about(ankle, flat * REST_SOLE[side]:Inverse(), rest[name])
+	local thick = self.grown.legs * (if right then pose.Legs.X else pose.Legs.Y)
+	self:_swell(side .. "LegVolume", thick, thick, Vector3.zero)
+	self.points[side .. "Foot"] = ankle + flat * BALL
+end
+
+local function limited(x: Vector3, most: number): Vector3
+	local m = x.Magnitude
+	return if m > most then x * (most / m) else x
+end
+
+function Rig._solve(self: Rig, dt: number)
+	local rest, skin, pose, points, springs = self.rest, self.skin, self.pose, self.points, self.springs
+	local ground, size = self.ground, self.size
+	local function lag(name: string, place: Vector3, frequency: number, damping: number, most: number): Vector3 -- in design space
+		return limited(ground:VectorToObjectSpace(follow(springs[name], ground * (place * size), frequency, damping, dt)) / size, most)
+	end
+	local up = pose.Air
+	local low = pose.Root.Y -- seat and knees never go through the ground, however hard the landing
+	if low < 2.66 then
+		low = 2.26 + 0.4 * math.exp((low - 2.66) / 0.4)
+	end
+	local hipsTurn = frame(pose.Hips) * REST_HIPS:Inverse()
+	local hips = about(v(pose.Root.X, low, pose.Root.Z) + up, hipsTurn, rest.LowerTorso)
+	local turn = frame(pose.Chest) * REST_CHEST:Inverse()
+	local chest = about(hips * rest.UpperTorso, turn, rest.UpperTorso)
+	skin.LowerTorso, skin.UpperTorso = hips, chest
+
+	-- trunk: volume, belly that keeps falling after the landing
+	local ring = self.rings.TorsoVolume
+	local width, depth = self.grown.torso * pose.Torso.X, self.grown.torso * pose.Torso.Z
+	local middle = chest * (if ring then ring.middle else rest.UpperTorso + v(0, 1.2, 0))
+	local belly = lag("Belly", middle, 15, 0.26, 0.34)
+	self:_swell("TorsoVolume", width, depth, turn:VectorToObjectSpace(belly + v(0, -pose.Torso.Y, 0)))
+
+	local neck = chest * swollen(ring, rest.Head, width, depth) + belly * 0.35
+	local headTurn = frame(pose.Head) * REST_HEAD:Inverse()
+	skin.Head = about(neck, headTurn, rest.Head)
+	points.Head = skin.Head * HEAD_CENTRE
+	points.Chest = middle
+	points.Back = middle + turn * (REST_CHEST.ZVector * (1.15 * depth))
+
+	-- hat on its string: stands behind the neck, pushed away when the head goes back, slides down on the back when the chest bends
+	if rest.Hat then
+		local swingBy = lag("Hat", points.Head, 12, 0.3, 0.55)
+		local open = (pose.Chest.X - pose.Head.X) / 45 -- above 0: head bent backwards compared with the chest
+		local away, lying = clamp(open, 0, 1.15), smooth(20, 44, pose.Chest.X)
+		local hang = CFrame.Angles(rad(-24 + 16 * away + 40 * lying) + swingBy.Z * 0.15 + swingBy.Y * 0.2, 0, -swingBy.X * 0.35)
+		local string_ = swollen(ring, v(0.08, 5.75, -0.35), width, depth)
+		skin.Hat = about(chest * string_, turn * REST_CHEST * hang * REST_CHEST:Inverse(), v(0.2, 5.75, -0.35))
+			+ turn * (REST_CHEST.ZVector * (0.2 * away - 0.15 * lying) - REST_CHEST.YVector * (1.5 * lying))
+	end
+	if rest.JacketBack then
+		local flap = lag("Jacket", middle, 8.5, 0.3, 0.9)
+		local out = clamp(flap.Z * 0.5 + flap.Y * 0.55, -0.12, 0.75)
+		local pivot = swollen(ring, rest.JacketBack, width, depth)
+		skin.JacketBack = about(chest * pivot, turn * REST_CHEST * CFrame.Angles(out, 0, flap.X * 0.25) * REST_CHEST:Inverse(), rest.JacketBack)
+	end
+
+	local heavy = lag("Arms", middle, 10.5, 0.34, 0.42)
+	self:_arm("Right", chest, turn, heavy * 0.55)
+	self:_arm("Left", chest, turn, heavy * 0.45)
+	self:_leg("Right", hips, up)
+	self:_leg("Left", hips, up)
+
+	-- sash: three links that hang, and fly up when the body drops
+	local places = { rest.SashTail1, rest.SashTail2, rest.SashTail3 }
+	if #places == 3 then
+		local joint = hips * places[1]
+		local before = hipsTurn
+		for i = 1, 3 do
+			local place = places[i]
+			local drift = lag("Tail" .. i, joint, 10 - 1.8 * i, 0.22, 1.5)
+			local rests = (if i < 3 then places[i + 1] - place else place - places[2]).Unit
+			local hang = v(-0.62 + 0.14 * i, -0.72, 0.28)
+			local way = (hipsTurn * hang + drift * (0.55 + 0.2 * i)).Unit
+			before = swing(before * rests, way) * before
+			local name = "SashTail" .. i
+			skin[name] = about(joint, before, place)
+			if i < 3 then
+				joint = skin[name] * places[i + 1]
+			end
+		end
+	end
+end
+
+-- ------------------------------------------------------------------ skin -> Bone.Transform
+-- A bone must end up at skin * rest; its parent is at parentSkin * parentRest and the import gives rest = parentRest * bone.CFrame,
+-- hence Transform = rest^-1 * parentSkin^-1 * skin * rest. Lengths are then multiplied by the size of the model.
+function Rig._apply(self: Rig)
+	local skin, size = self.skin, self.applied
+	for _, link in self.links do
+		local mine = skin[link.name]
+		if mine then
+			local above = if link.parent then skin[link.parent] else nil
+			local move = link.inverse * (if above then above:Inverse() * mine else mine) * link.rest
+			move = move.Rotation + move.Position * size
+			for _, bone in link.bones do
+				bone.Transform = move
+			end
+		end
+	end
+end
+
+-- ------------------------------------------------------------------ one frame
+function Rig._far(self: Rig, dt: number): number? -- time to animate now, or nil when the pose can wait
+	local camera = Workspace.CurrentCamera
+	self.wait += dt
+	if camera and (camera.CFrame.Position - self.root.Position).Magnitude > Config.Animation.FarDistance and self.wait < Config.Animation.FarInterval then
+		return nil
+	end
+	local time = min(self.wait, 0.1)
+	self.wait = 0
+	return time
+end
+
+function Rig._show(self: Rig, present: boolean)
+	if self.present == present then
+		return
+	end
+	self.present = present
+	self:SetVisible(self.shown)
+end
+
+function Rig._finish(self: Rig, dt: number)
+	self:_resize()
+	self:_solve(dt)
+	self:_apply()
+end
+
+function Rig.Transformation(self: Rig, t: number, dt: number)
+	if self.dead then
+		return
+	end
+	t = clamp(t, 0, Timeline.DURATION)
+	self.mode = "Transformation"
+	self:_ground()
+	self:_show(t >= Timeline.SWAP)
+	local time = self:_far(dt)
+	if time and self.present then
+		Poses.transformation(t, self.pose)
+		local beat = Poses.beat(t)
+		if beat ~= self.beat then
+			self.landed += if beat > self.beat then 1 else 0
+			self.beat = beat
+		end
+		self:_look(t)
+		self:_finish(time)
+	end
+	self:_place()
+end
+
+-- Remembers the difference between what the body shows and the new movement; it melts away in BlendTime.
+function Rig._switch(self: Rig, mode: string)
+	if self.mode == mode then
+		return
+	end
+	self.gapAge = if self.mode == "" then math.huge else 0 -- nothing to leave when the body has just appeared
+	self.mode = mode
+	Poses.copy(self.pose, self.gap)
+end
+
+function Rig.Transformed(self: Rig, dt: number, motion: Motion)
+	if self.dead then
+		return
+	end
+	if self.mode == "Transformation" and self.beat < Poses.beat(Timeline.DURATION) then
+		self.beat = Poses.beat(Timeline.DURATION)
+		self.landed += 1 -- the last landing falls exactly on the end of the 9 seconds
+	end
+	self:_ground()
+	self:_show(true)
+	local time = self:_far(dt)
+	if time then
+		self:_move(time, motion)
+		self:_look(Timeline.DURATION)
+		self:_finish(time)
+	end
+	self:_place()
+end
+
+function Rig._move(self: Rig, dt: number, motion: Motion)
+	local tuning = Config.Animation
+	local pose, other = self.pose, self.other
+	local flat = v(motion.right, 0, -motion.forward)
+	local fast = flat.Magnitude
+	self.speed += (fast - self.speed) * (1 - math.exp(-dt * 11))
+	local most = dt / tuning.BlendTime
+	self.share += clamp(smooth(0.6, 4.5, fast) - self.share, -most, most)
+	local speed, walking = self.speed, smooth(0, 1, self.share)
+	-- the direction goes through zero when the player turns back: the steps get shorter, then longer on the other side
+	if fast > 0.5 then
+		self.way = if walking < 0.02 then flat / fast else self.way:Lerp(flat / fast, 1 - math.exp(-dt * 9))
+	end
+
+	-- in the air only after a few hundredths of a second, so that stairs do not count
+	if motion.grounded then
+		if self.airTime > 0.1 then
+			self.landed += 1
+			self.landAge = 0
+			self.landForce = clamp(self.falling / 70, 0.35, 1)
+		end
+		self.airTime, self.falling = 0, 0
+	else
+		self.airTime += dt
+		self.falling = max(self.falling, -motion.vertical)
+	end
+	self.landAge += dt
+
+	if self.airTime > 0.08 or (not motion.grounded and motion.vertical > 15) then
+		self:_switch("Air")
+		Poses.air(motion.vertical, self.airTime, flat, pose)
+	else
+		self:_switch("Ground")
+		if self.landAge < Poses.LANDING then -- the squash of the fall comes first, the bounce starts again from its push
+			Poses.rest(pose)
+			self.phase = Poses.RESTART
+		elseif walking < 1 then
+			local before = math.floor(self.phase)
+			self.phase += dt / tuning.IdlePeriod
+			Poses.idle(self.phase, pose)
+			if walking < 0.5 and math.floor(self.phase) > before then
+				self.landed += 1
+			end
+		end
+		if walking > 0 then
+			local run = smooth(tuning.WalkSpeed, tuning.RunSpeed, speed)
+			local length = tuning.WalkStride + (tuning.RunStride - tuning.WalkStride) * run
+			local steps = math.floor(self.stride * 2)
+			self.stride += dt * speed / length
+			if walking >= 0.5 and math.floor(self.stride * 2) > steps then
+				self.landed += 1
+				if walking == 1 then
+					self.phase = math.floor(self.phase) + 1 -- a player who stops now lands from this step
+				end
+			end
+			local moving = if walking < 1 then other else pose
+			Poses.move(self.stride, self.way, run, length, moving)
+			if walking < 1 then
+				Poses.mix(pose, other, walking, pose)
+			end
+		end
+		Poses.landing(pose, self.landAge, self.landForce, 1 - walking)
+	end
+
+	-- what remains of the movement before
+	if self.gapAge < tuning.BlendTime then
+		if self.gapAge == 0 then
+			for _, name in Poses.Names do
+				self.gap[name] -= pose[name]
+			end
+		end
+		self.gapAge += dt
+		local left = 1 - smooth(0, tuning.BlendTime, self.gapAge)
+		for _, name in Poses.Names do
+			pose[name] += self.gap[name] * left
+		end
+	end
+end
+
+-- ------------------------------------------------------------------ for the others
+function Rig.Point(self: Rig, name: string): CFrame
+	local ground = self.ground
+	local place = self.points[name]
+	return if place and name ~= "Ground" then ground.Rotation + ground * (place * self.applied) else ground
+end
+
+function Rig.SetVisible(self: Rig, alpha: number)
+	self.shown = clamp(alpha, 0, 1)
+	local hidden = if self.present then 1 - self.shown else 1
+	for _, part in self.parts do
+		part.LocalTransparencyModifier = hidden
+	end
+end
+
+function Rig.Destroy(self: Rig)
+	if self.dead then
+		return
+	end
+	self.dead = true
+	self.model:Destroy()
+end
+
+return Rig

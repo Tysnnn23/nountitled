@@ -1,0 +1,780 @@
+-- Tests of the server side, with the real modules:  lune run tests/server
+local roblox = require("@lune/roblox")
+local process = require("@lune/process")
+local Mock = require("./server_mock")
+
+local Vector3, Enum = roblox.Vector3, roblox.Enum
+local data = Mock.data
+local done, failed = 0, 0
+local random = { seed = 12345 }
+function random.next() -- repeatable
+	random.seed = (random.seed * 1103515245 + 12345) % 2147483648
+	return random.seed / 2147483648
+end
+
+local function equal(got, expected, what)
+	if got ~= expected then
+		error(`{what}: {tostring(got)} instead of {tostring(expected)}`, 2)
+	end
+end
+local function near(got, expected, margin, what)
+	if math.abs(got - expected) > margin then
+		error(`{what}: {got} instead of {expected} (+/- {margin})`, 2)
+	end
+end
+
+-- A running server whose end is always checked: nothing may be left behind.
+local function scenario(name, options, body)
+	local began = os.clock()
+	local ok, problem = pcall(function()
+		local world = Mock.world(options)
+		world.startMain()
+		local base = world.connections()
+		local remotes = world.replicated.Transformation.Remotes
+		local Config = world.require("Config")
+		local service, gauges, combat = world.require("TransformationService"), world.require("GaugeService"), world.require("CombatState")
+		local saved = {} -- character -> snapshot
+		local t = { world = world, service = service, gauges = gauges, combat = combat, damage = world.require("DamageService"), Config = Config }
+		function t.watch(character)
+			saved[character] = Mock.snapshot(character)
+			return character
+		end
+		function t.join(playerName, position, upgraded)
+			local player = world.join(playerName, position, upgraded)
+			t.watch(player.Character)
+			return player
+		end
+		function t.full(playerName, position, upgraded)
+			local player = t.join(playerName, position, upgraded)
+			gauges.set(player, 528)
+			return player
+		end
+		function t.unwatch(character)
+			saved[character] = nil
+		end
+		function t.press(player, ...)
+			if select("#", ...) == 0 then
+				remotes.Request.OnServerEvent:Fire(player, "Transform")
+			else
+				remotes.Request.OnServerEvent:Fire(player, ...)
+			end
+		end
+		function t.state(player)
+			local state = player:GetAttribute("TransformState")
+			equal(service.state(player), state, "attribute and service agree")
+			return state
+		end
+		function t.notices(player)
+			local list = {}
+			for _, message in data[remotes.Notice].sent or {} do
+				if message.player == player then
+					table.insert(list, message[1])
+				end
+			end
+			return list
+		end
+		function t.held(character)
+			return character:GetAttribute("Immobilized") == true
+		end
+		function t.fallen(character)
+			return character:GetAttribute("Ragdolled") == true
+		end
+		function t.check(character) -- exactly its first values
+			local now, before = Mock.snapshot(character), saved[character]
+			for i = 1, math.max(#now, #before) do
+				equal(now[i], before[i], `value of {character.Name} not restored`)
+			end
+		end
+		function t.restored() -- every living character of the scenario
+			for character in saved do
+				if character.Parent and character.Humanoid.Health > 0 then
+					t.check(character)
+				end
+			end
+		end
+		body(t)
+		world.run(3) -- the last ragdolls end
+		for _, player in world.players:GetPlayers() do
+			service.cancel(player)
+		end
+		t.restored()
+		for character in saved do -- a dead body must not stay frozen either
+			if character.Parent then
+				equal(character.HumanoidRootPart.Anchored and not character:GetAttribute("StartsAnchored"), false, "corpse unlocked")
+				equal(t.held(character) or t.fallen(character), false, "corpse without state")
+			end
+		end
+		for _, player in world.players:GetPlayers() do
+			world.leave(player)
+		end
+		world.run(5)
+		equal(world.connections(), base, "connections left")
+		for _, module in { "GaugeService", "CombatState", "TransformationService", "Commands" } do
+			for tableName, content in world.require(module).inner do
+				equal(next(content), nil, `table {module}.{tableName} not empty`)
+			end
+		end
+		equal(#world.warnings, options.warnings or 0, `warnings ({world.warnings[1]})`)
+	end)
+	done += 1
+	if not ok then
+		failed += 1
+	end
+	print((if ok then "ok      " else "FAILED  ") .. name .. string.format(" (%.1f s)", os.clock() - began) .. (if ok then "" else "\n        " .. tostring(problem)))
+end
+
+scenario("full run: 9 s exactly, lock, one damage, shockwave, knockback, stand up", {}, function(t)
+	local world = t.world
+	local hero = t.full("Hero", Vector3.new(0, 3, 0))
+	local close, far = t.join("Close", Vector3.new(5, 3, 0)), t.join("Far", Vector3.new(0, 3, -34))
+	local out = t.join("Out", Vector3.new(36, 3, 0))
+	local dummy = t.watch(world.dummy(Vector3.new(-20, 3, 0)))
+	world.run(0.5)
+	data[close.Character].walk = Vector3.new(16, 0, 0)
+	local sword = Mock.new("Tool")
+	sword.Parent = close.Character
+	local start = world.now
+	t.press(hero)
+	equal(hero:GetAttribute("TransformStart"), start, "start is the server time")
+	local heroAt = hero.Character.HumanoidRootPart.Position
+	local freedAt, completeAt = {}, nil
+	local speed = {}
+	world.run(9.5, function()
+		local at = world.now - start
+		if at < 7.9 and at > 0.1 then
+			equal(t.held(close.Character) and t.held(far.Character) and t.held(dummy), true, "enemies locked")
+			equal(close.Character:FindFirstChild("Tool"), nil, "tool put away")
+			equal(close.Character.HumanoidRootPart.Anchored, true, "enemy anchored")
+			equal(close.Character.Humanoid.JumpPower + close.Character.Humanoid.WalkSpeed, 0, "no walk, no jump")
+			if at > 4 and at < 4.02 then
+				sword.Parent = close.Character -- tries to take it again
+			end
+		end
+		for name, character in { close = close.Character, far = far.Character, dummy = dummy } do
+			if not freedAt[name] and at > 1 and not t.held(character) then
+				freedAt[name] = at
+				speed[name] = character.HumanoidRootPart.AssemblyLinearVelocity
+				equal(data[character.HumanoidRootPart].owner, "server", "the server owns the thrown body")
+				equal(t.fallen(character), true, "ragdolled when released")
+			end
+		end
+		if not completeAt and t.state(hero) == "Transformed" then
+			completeAt = at
+		elseif not completeAt then
+			equal(hero.Character.HumanoidRootPart.Position, heroAt, "the fighter does not move")
+		end
+	end)
+	near(completeAt, 9, 1 / 60 + 1e-6, "duration")
+	-- Timeline.shock(t) = 1 - (9 - t)^1.6 from 8 s on
+	for name, distance in { close = 5, far = 34, dummy = 20 } do
+		near(freedAt[name], 9 - (1 - distance / 35) ^ (1 / 1.6), 2 / 60, `release of {name}`)
+	end
+	near(speed.close.X, 75, 1, "knockback outward")
+	near(speed.close.Y, 38, 4, "knockback upward")
+	near(speed.far.Z, -75, 1, "knockback outward (far)")
+	equal(close.Character.HumanoidRootPart.Position.X > 15, true, "really thrown")
+	equal(t.held(out.Character), false, "36 studs is too far")
+	equal(out.Character.Humanoid.Health, 100, "no damage outside")
+	for _, character in { close.Character, far.Character, dummy } do
+		equal(character.Humanoid.Health, 95, "damage once")
+	end
+	equal(hero.Character.Humanoid.Health, 100, "no damage to oneself")
+	equal(t.held(hero.Character), false, "the fighter is free")
+	equal(t.combat.canAct(hero.Character), true, "attacks allowed")
+	equal(t.combat.canAct(close.Character), false, "no attack from the ground")
+	world.run(2.3)
+	equal(data[close.Character.HumanoidRootPart].owner, close, "physics given back to the player")
+	equal(data[dummy.HumanoidRootPart].owner, "auto", "dummy back to automatic ownership")
+	local frame = close.Character.HumanoidRootPart.CFrame
+	near(frame.UpVector.Y, 1, 1e-4, "stands upright")
+	near(frame.LookVector.Z, -1, 1e-4, "same heading")
+	near(close.Character.HumanoidRootPart.Position.Y, 3, 1e-3, "feet on the ground")
+	t.restored()
+end)
+
+scenario("upgraded avatars (AnimationConstraint) and anchored dummy", {}, function(t)
+	local hero = t.full("Hero", Vector3.new(0, 3, 0), true)
+	local enemy = t.join("Enemy", Vector3.new(6, 3, 6), true)
+	local statue = t.world.dummy(Vector3.new(-9, 3, 0), true)
+	statue:SetAttribute("StartsAnchored", true)
+	t.watch(statue)
+	t.press(hero)
+	local sockets, loose = 0, 0
+	t.world.run(9.3, function()
+		if t.fallen(enemy.Character) and sockets == 0 then
+			for _, item in enemy.Character:GetDescendants() do
+				if item:IsA("BallSocketConstraint") and item.Enabled then
+					sockets += 1
+				elseif item:IsA("AnimationConstraint") and not item.Enabled then
+					loose += 1
+				end
+			end
+		end
+	end)
+	equal(sockets, 13, "one active socket per loose joint")
+	equal(loose, 13, "15 joints, root and neck stay stiff")
+	equal(statue.HumanoidRootPart.Anchored, false, "the statue flies too")
+	t.world.run(2.5)
+	equal(statue.HumanoidRootPart.Anchored, true, "and is anchored again")
+	t.restored()
+end)
+
+scenario("enemy walking in, leaving blocked, protected, dead, team mate", {}, function(t)
+	local world = t.world
+	local red = Mock.new("Team")
+	local hero = t.full("Hero", Vector3.new(0, 3, 0))
+	local mate, rival = t.join("Mate", Vector3.new(4, 3, 0)), t.join("Rival", Vector3.new(-4, 3, 0))
+	local neutral = t.join("Neutral", Vector3.new(0, 3, 4))
+	hero.Team, hero.Neutral, mate.Team, mate.Neutral = red, false, red, false
+	rival.Team, rival.Neutral = Mock.new("Team"), false
+	neutral.Team = nil
+	local walker = t.join("Walker", Vector3.new(60, 3, 0))
+	data[walker.Character].walk = Vector3.new(-16, 0, 0) -- reaches 35 studs after 1.56 s
+	local safe = t.join("Safe", Vector3.new(0, 3, 9))
+	local shield = Mock.new("ForceField")
+	shield.Parent = safe.Character
+	local dead = t.join("Dead", Vector3.new(0, 3, 12))
+	dead.Character.Humanoid.Health = 0
+	local merchant = Mock.character("Merchant", Vector3.new(3, 3, 3))
+	merchant.Parent = world.workspace
+	t.watch(merchant)
+	local start = world.now
+	t.press(hero)
+	local caughtAt, safeAt
+	world.run(8, function()
+		local at = world.now - start
+		if not caughtAt and t.held(walker.Character) then
+			caughtAt = at
+		end
+		if at > 3 and shield.Parent then
+			equal(t.held(safe.Character), false, "spawn protection respected")
+			equal(safe.Character.Humanoid.Health, 100, "no damage under protection")
+			shield:Destroy()
+		end
+		if not safeAt and t.held(safe.Character) then
+			safeAt = at
+		end
+		if at > 0.1 then
+			equal(t.held(mate.Character) or t.held(merchant) or t.held(dead.Character), false, "mate, merchant and dead left alone")
+			equal(t.held(rival.Character) and t.held(neutral.Character), true, "other team and no team are caught")
+		end
+	end)
+	near(caughtAt, 1.5625 + 0.1, 0.13, "walker caught at the next scan")
+	near(safeAt, 3.1, 0.14, "caught once the protection is gone")
+	equal(mate.Character.Humanoid.Health, 100, "team mate unhurt")
+	equal(walker.Character.Humanoid.Health, 95, "walker hurt once")
+	world.run(4)
+	t.restored()
+end)
+
+scenario("240 interruptions at random times, seven causes", {}, function(t)
+	local world = t.world
+	local enemies = {}
+	for i = 1, 3 do
+		enemies[i] = t.join("Enemy" .. i, Vector3.new(8 * i, 3, i), i == 2)
+	end
+	local dummy = t.watch(world.dummy(Vector3.new(0, 3, 15)))
+	local heroCount = 0
+	for round = 1, 240 do
+		heroCount += 1
+		for i, enemy in enemies do
+			enemy.Character:PivotTo(roblox.CFrame.new(8 * i, 3, i))
+			enemy.Character.Humanoid.Health = 100
+		end
+		dummy.Humanoid.Health = 100
+		dummy:PivotTo(roblox.CFrame.new(0, 3, 15))
+		local hero = t.full("Hero" .. heroCount, Vector3.new(0, 3, 0), round % 2 == 0)
+		t.press(hero)
+		equal(t.state(hero), "Transforming", "started")
+		local at = random.next() * 9.6
+		world.run(at)
+		local cause = round % 7
+		local character = hero.Character
+		local knocked = 0
+		for _, enemy in enemies do
+			knocked += if t.fallen(enemy.Character) then 1 else 0
+		end
+		if cause == 0 then
+			t.service.cancel(hero, "Interrompu.")
+		elseif cause == 1 then
+			character.Humanoid.Health = 0 -- death or reset
+		elseif cause == 2 then
+			world.leave(hero)
+		elseif cause == 3 then
+			world.spawn(hero, Vector3.new(90, 3, 0)) -- respawn without dying
+		elseif cause == 4 then
+			character:Destroy() -- thrown into the void
+		elseif cause == 5 then
+			character.HumanoidRootPart:Destroy()
+		else
+			hero.Character = nil -- removed without any event; the body no longer belongs to him
+			t.unwatch(character)
+		end
+		world.step(1 / 60)
+		for _, enemy in enemies do
+			equal(t.held(enemy.Character), false, `cause {cause} at {at}: enemy free at once`)
+			if at < 8 then
+				equal(t.fallen(enemy.Character), false, "no knockback when interrupted")
+			end
+			knocked -= if t.fallen(enemy.Character) then 1 else 0
+		end
+		equal(knocked, 0, "nobody else thrown by the interruption")
+		if cause ~= 2 then
+			equal(t.state(hero), "Normal", `cause {cause}: back to normal`)
+			equal(hero:GetAttribute("TransformStart"), nil, "start removed")
+			equal(t.gauges.get(hero) > 526, true, "gauge kept")
+			if cause ~= 5 and character.Parent and character.Humanoid.Health > 0 then
+				equal(character.HumanoidRootPart.Anchored, false, "fighter free")
+			end
+			if hero.Character and not hero.Character:FindFirstChild("HumanoidRootPart") then
+				world.spawn(hero, Vector3.new(90, 3, 0))
+			end
+			world.leave(hero)
+		end
+		if character.Parent then
+			character:Destroy()
+		end
+		if at > 8 then
+			world.run(2.4)
+		end
+		t.restored()
+	end
+end)
+
+scenario("two overlapping transformations hold the same enemy", {}, function(t)
+	local world = t.world
+	local one, two = t.full("One", Vector3.new(0, 3, 0)), t.full("Two", Vector3.new(60, 3, 0))
+	local between = t.join("Between", Vector3.new(30, 3, 0))
+	t.press(one)
+	world.run(4)
+	t.press(two)
+	equal(between.Character.Humanoid.Health, 95, "first aura")
+	world.run(4.95)
+	equal(between.Character.Humanoid.Health, 90, "second aura hurts once as well")
+	world.run(0.1)
+	equal(t.state(one), "Transformed", "first one done")
+	equal(t.held(between.Character), true, "still held by the second")
+	equal(t.fallen(between.Character), false, "not thrown while held")
+	world.run(1.2) -- 10.25 s: the second still has 2.75 s to go
+	equal(t.held(between.Character), false, "never locked longer than MaxLock")
+	equal(t.state(two), "Transforming", "second one goes on")
+	world.run(2)
+	equal(t.held(between.Character), false, "not caught twice by the same aura")
+	world.run(1)
+	equal(t.fallen(between.Character), true, "thrown by the second shockwave")
+	equal(between.Character.HumanoidRootPart.AssemblyLinearVelocity.X < 0, true, "away from the second")
+end)
+
+scenario("overlap, each order of release, and cancellation of one holder", {}, function(t)
+	local world = t.world
+	local one, two = t.full("One", Vector3.new(0, 3, 0)), t.full("Two", Vector3.new(40, 3, 0))
+	local between = t.join("Between", Vector3.new(20, 3, 0))
+	t.press(one)
+	world.run(0.5)
+	t.press(two)
+	world.run(3)
+	t.service.cancel(one)
+	equal(t.held(between.Character), true, "the other token still holds")
+	t.service.cancel(two)
+	equal(t.held(between.Character), false, "last token gone")
+	t.restored()
+	world.run(0.5)
+	t.press(one)
+	world.run(0.5)
+	t.press(two)
+	world.run(8.4)
+	equal(t.held(between.Character), true, "held by the second at 8.9 s")
+	world.run(0.5)
+	equal(t.held(between.Character), false, "released by the second wave")
+	equal(t.fallen(between.Character), true, "thrown once")
+end)
+
+scenario("two fighters transform next to each other", {}, function(t)
+	local world = t.world
+	local one, two = t.full("One", Vector3.new(0, 3, 0)), t.full("Two", Vector3.new(10, 3, 0))
+	t.press(one)
+	t.press(two) -- same frame: not caught yet
+	equal(t.state(two), "Transforming", "both start")
+	world.run(9.1)
+	equal(t.state(one), "Transformed", "one")
+	equal(t.state(two), "Transformed", "two")
+	equal(one.Character.Humanoid.Health + two.Character.Humanoid.Health, 190, "each hurts the other once")
+	world.run(3)
+	t.restored()
+	t.press(one) -- ends early
+	equal(t.state(one), "Normal", "toggle ends the transformation")
+	t.gauges.set(one, 528)
+	world.run(0.3)
+	t.press(one)
+	world.run(1)
+	equal(t.held(two.Character), true, "a transformed enemy is caught as well")
+	world.run(0.3)
+	t.press(two)
+	equal(t.state(two), "Normal", "he may still end his own transformation")
+	equal(t.held(two.Character), true, "but stays locked")
+	t.gauges.set(two, 528)
+	world.run(0.3)
+	t.press(two)
+	equal(t.state(two), "Normal", "no start while immobilized")
+	equal(string.find(t.notices(two)[#t.notices(two)], "immobilisé") ~= nil, true, "told why")
+end)
+
+scenario("gauge: 330 s from full to empty, attribute every 0.2 s, automatic end", {}, function(t)
+	local world = t.world
+	local hero = t.full("Hero", Vector3.new(0, 3, 0))
+	t.press(hero)
+	world.run(8.9)
+	equal(t.gauges.get(hero), 528, "no drain during the 9 s")
+	world.run(0.2)
+	local start = hero:GetAttribute("TransformStart")
+	local writes, lowest, endAt = data[hero].writes, math.huge, nil
+	world.run(330.5, function()
+		lowest = math.min(lowest, t.gauges.get(hero), hero:GetAttribute("TransformGauge"))
+		if not endAt and t.state(hero) == "Normal" then
+			endAt = world.now - start
+		end
+	end)
+	near(endAt, 339, 2 / 60, "9 s + 330 s")
+	equal(lowest, 0, "never negative")
+	equal(hero:GetAttribute("TransformGauge"), 0, "clients see the empty gauge")
+	equal(data[hero].writes - writes <= 330.5 / 0.2 + 4, true, "not more than five updates per second")
+	t.press(hero)
+	equal(t.state(hero), "Normal", "empty: refused")
+	equal(string.find(t.notices(hero)[#t.notices(hero)], "0 %%") ~= nil, true, "told why")
+	t.gauges.set(hero, 527.9)
+	world.run(0.3)
+	t.press(hero)
+	equal(t.state(hero), "Normal", "almost full: refused")
+	equal(string.find(t.notices(hero)[#t.notices(hero)], "99 %%") ~= nil, true, "99 %")
+	t.gauges.add(hero, 1000)
+	equal(t.gauges.get(hero), 528, "never above the maximum")
+end)
+
+scenario("regeneration rules", {}, function(t)
+	local world = t.world
+	local a, b = t.join("A", Vector3.new(0, 3, 0)), t.join("B", Vector3.new(8, 3, 0))
+	local dummy = t.watch(world.dummy(Vector3.new(0, 3, 8)))
+	local one = 528 * 0.002
+	local function hit(attacker, target, amount, extra)
+		world.run(0.3)
+		local info = { attacker = attacker, target = target, amount = amount, kind = "Test" }
+		for key, value in extra or {} do
+			info[key] = value
+		end
+		return t.damage.deal(info)
+	end
+	local function expect(ga, gb, what)
+		near(t.gauges.get(a), ga * one, 1e-9, what .. " (attacker)")
+		near(t.gauges.get(b), gb * one, 1e-9, what .. " (victim)")
+	end
+	equal(hit(a, b.Character, 3), true, "plain hit")
+	expect(1, 1, "each side gains once")
+	equal(t.damage.deal({ attacker = a, target = b.Character, amount = 3, kind = "Test" }), true, "second hit at once still hurts")
+	expect(1, 1, "pair cooldown")
+	equal(b.Character.Humanoid.Health, 94, "both hits counted")
+	hit(a, b.Character, 1, { givesGauge = false })
+	expect(1, 1, "damage over time")
+	equal(hit(a, a.Character, 5), false, "self damage refused")
+	equal(hit(a, b.Character, 0), false, "zero")
+	equal(hit(a, b.Character, -5), false, "negative")
+	equal(hit(a, b.Character, 0 / 0), false, "NaN")
+	equal(hit(a, b.Character, math.huge), false, "infinite")
+	expect(1, 1, "nothing from empty hits")
+	local shield = Mock.new("ForceField")
+	shield.Parent = b.Character
+	equal(hit(a, b.Character, 5), false, "blocked by the spawn protection")
+	shield:Destroy()
+	equal(hit(nil, b.Character, 5), true, "the map may hurt")
+	expect(1, 1, "without author nobody gains")
+	hit(a, dummy, 5)
+	expect(2, 1, "a dummy gives to the attacker")
+	world.walls[1] = { x = 4 }
+	equal(hit(a, b.Character, 5, { from = a.Character.HumanoidRootPart.Position }), false, "wall")
+	equal(t.damage.clearLine(Vector3.new(0, 3, 0), Vector3.new(0, 3, 8)), true, "clear line")
+	equal(t.damage.clearLine(Vector3.new(0, 3, 0), Vector3.new(8, 3, 0)), false, "blocked line")
+	world.walls[1] = nil
+	equal(hit(a, b.Character, 5, { from = a.Character.HumanoidRootPart.Position }), true, "no wall")
+	expect(3, 2, "after the wall")
+	local team = Mock.new("Team")
+	a.Team, a.Neutral, b.Team, b.Neutral = team, false, team, false
+	equal(hit(a, b.Character, 5), false, "team mate")
+	expect(3, 2, "team damage")
+	a.Team, a.Neutral, b.Team, b.Neutral = nil, true, nil, true
+	t.gauges.set(a, 528)
+	t.press(a)
+	t.gauges.set(a, 400)
+	hit(b, a.Character, 1)
+	near(t.gauges.get(a), 400, 1e-9, "frozen during the transformation")
+	world.run(9)
+	t.gauges.set(a, 400)
+	t.damage.deal({ attacker = b, target = a.Character, amount = 1, kind = "Test" })
+	near(t.gauges.get(a), 400 + one, 1e-9, "counts once transformed")
+	equal(hit(a, dummy, 1000), true, "kill")
+	equal(hit(a, dummy, 10), false, "dead target")
+end)
+
+scenario("refusals: dead, ragdolled, no character; dying ends it; gauge kept", {}, function(t)
+	local world = t.world
+	local hero = t.full("Hero", Vector3.new(0, 3, 0))
+	t.combat.ragdoll(hero.Character, 1, Vector3.new(0, 20, 50))
+	t.press(hero)
+	equal(t.state(hero), "Normal", "on the ground")
+	world.run(1.2)
+	t.press(hero)
+	equal(t.state(hero), "Transforming", "up again")
+	equal(t.combat.ragdoll(hero.Character, 1, Vector3.new(50, 0, 0)), false, "cannot be thrown meanwhile")
+	world.run(0.3)
+	t.press(hero)
+	equal(t.notices(hero)[#t.notices(hero)], "Transformation déjà en cours.", "already")
+	world.run(20)
+	local left = t.gauges.get(hero)
+	hero.Character.Humanoid.Health = 0
+	world.run(0.1)
+	equal(t.state(hero), "Normal", "death ends it")
+	near(t.gauges.get(hero), left, 0.05, "gauge kept after death")
+	world.run(0.3)
+	t.press(hero)
+	equal(t.notices(hero)[#t.notices(hero)], "Impossible : tu es K.O.", "dead")
+	hero.Character = nil
+	world.run(0.3)
+	t.press(hero)
+	equal(t.notices(hero)[#t.notices(hero)], "Ton personnage n'est pas prêt.", "no character")
+	t.watch(world.spawn(hero, Vector3.new(0, 3, 0)))
+	near(t.gauges.get(hero), left, 0.05, "and after the respawn")
+end)
+
+scenario("remote spam and wrong arguments", {}, function(t)
+	local world = t.world
+	local hero, other = t.full("Hero", Vector3.new(0, 3, 0)), t.join("Other", Vector3.new(90, 3, 0))
+	for _, junk in { 12, true, {}, "transform", "", Vector3.zero, string.rep("x", 100000) } do
+		t.press(hero, junk)
+		world.run(0.3)
+	end
+	t.press(hero, nil)
+	equal(t.state(hero), "Normal", "junk ignored")
+	equal(#t.notices(hero), 0, "junk not even answered")
+	world.run(0.3)
+	for _ = 1, 200 do -- 100 calls per frame, for two frames
+		t.press(hero)
+	end
+	equal(t.state(hero), "Transforming", "the first one counts")
+	world.step(1 / 60)
+	for _ = 1, 200 do
+		t.press(hero)
+		t.press(other)
+	end
+	equal(#t.notices(hero), 0, "no flood of answers")
+	equal(#t.notices(other), 1, "the limit is per player")
+	world.run(10, function()
+		t.press(hero)
+	end)
+	equal(#t.notices(hero) <= 10 / 0.25 + 1, true, "at most four calls per second get through")
+	local ghost = Mock.new("Player")
+	t.press(ghost)
+	equal(t.service.state(ghost), "Normal", "a player already gone is ignored")
+end)
+
+scenario("chaos: 6 players and 2 dummies, 5 minutes of random events", {}, function(t)
+	local world = t.world
+	local crowd, names = {}, 0
+	local function place()
+		return Vector3.new(random.next() * 90, 3, random.next() * 90)
+	end
+	local function newcomer()
+		names += 1
+		return t.full("P" .. names, place(), names % 2 == 0)
+	end
+	for i = 1, 6 do
+		crowd[i] = newcomer()
+	end
+	for _ = 1, 2 do
+		local dummy = t.watch(world.dummy(place()))
+		dummy.Humanoid.MaxHealth, dummy.Humanoid.Health = 1e6, 1e6
+		t.watch(dummy)
+	end
+	local heldSince, transformed, thrown, longest = {}, 0, 0, 0
+	for tick = 1, 300 * 60 do
+		if random.next() < 0.05 then
+			local i = math.floor(random.next() * 6) + 1
+			local player, dice = crowd[i], random.next()
+			local character = player.Character
+			if dice < 0.55 then
+				t.gauges.set(player, 528)
+				t.press(player)
+			elseif dice < 0.65 then
+				data[character].walk = (place() - character.HumanoidRootPart.Position).Unit * 16
+			elseif dice < 0.72 then
+				character.Humanoid.Health = 0
+			elseif dice < 0.8 then
+				t.unwatch(character)
+				t.watch(world.spawn(player, place(), random.next() < 0.5))
+			elseif dice < 0.84 then
+				t.unwatch(character)
+				world.leave(player)
+				crowd[i] = newcomer()
+			elseif dice < 0.9 then
+				t.service.cancel(player)
+			elseif dice < 0.95 then
+				character:PivotTo(roblox.CFrame.new(place()))
+			else
+				t.combat.ragdoll(character, random.next() * 3, Vector3.new(40, 20, 0))
+			end
+		end
+		world.step(1 / 60)
+		for _, model in world.workspace:GetChildren() do
+			local held, fallen = t.held(model), t.fallen(model)
+			equal(held and fallen, false, "never locked and thrown at once")
+			equal(model.HumanoidRootPart.Anchored, held, "anchored exactly while locked")
+			if held then
+				heldSince[model] = heldSince[model] or world.now
+				longest = math.max(longest, world.now - heldSince[model])
+			else
+				heldSince[model] = nil
+			end
+			if model.Humanoid.Health <= 0 then
+				equal(held or fallen, false, "the dead are let go")
+			elseif tick % 30 == 0 and not held and not fallen then
+				t.check(model)
+			end
+			thrown += if fallen then 1 else 0
+		end
+		for _, player in crowd do
+			transformed += if player:GetAttribute("TransformState") == "Transformed" then 1 else 0
+		end
+	end
+	equal(longest < 10.05, true, `longest lock {longest}`)
+	equal(transformed > 1000 and thrown > 1000, true, "the chaos really did something")
+end)
+
+scenario("script error in the middle: one session ends, the others go on", { warnings = 1 }, function(t)
+	local world = t.world
+	local one, two = t.full("One", Vector3.new(0, 3, 0)), t.full("Two", Vector3.new(300, 3, 0))
+	local enemy = t.join("Enemy", Vector3.new(5, 3, 0))
+	t.press(one)
+	t.press(two)
+	world.run(2)
+	local deal = t.damage.deal
+	t.damage.deal = function()
+		error("broken on purpose")
+	end
+	local late = t.join("Late", Vector3.new(-5, 3, 0))
+	world.run(0.5)
+	t.damage.deal = deal
+	equal(t.state(one), "Normal", "closed by the error")
+	equal(t.held(enemy.Character) or t.held(late.Character), false, "nobody trapped")
+	equal(t.state(two), "Transforming", "the other continues")
+	world.run(7)
+	equal(t.state(two), "Transformed", "and finishes")
+end)
+
+scenario("watchdog: a forgotten lock opens by itself", {}, function(t)
+	local world = t.world
+	local a = t.join("A", Vector3.new(0, 3, 0))
+	t.combat.immobilize(a.Character, "lost", t.Config.Aura.MaxLock)
+	world.run(9.9)
+	equal(t.held(a.Character), true, "held")
+	world.run(0.2)
+	equal(t.held(a.Character), false, "free")
+	t.restored()
+	t.combat.immobilize(a.Character, "short", 1)
+	t.combat.immobilize(a.Character, "long", 2)
+	world.run(1.1)
+	equal(t.held(a.Character), true, "the longer one")
+	world.run(1)
+	equal(t.held(a.Character), false, "both gone")
+	t.combat.ragdoll(a.Character, 5)
+	t.combat.immobilize(a.Character, "x", 1)
+	equal(t.fallen(a.Character), false, "a lock ends the ragdoll first")
+	t.combat.release(a.Character, "unknown")
+	equal(t.held(a.Character), true, "an unknown token opens nothing")
+	t.combat.release(a.Character, "x")
+	t.restored()
+end)
+
+scenario("start in the middle of a jump, long server freeze", {}, function(t)
+	local world = t.world
+	local hero, enemy = t.full("Hero", Vector3.new(0, 9, 0)), t.join("Enemy", Vector3.new(20, 3, 0))
+	t.press(hero)
+	near(hero.Character.HumanoidRootPart.Position.Y, 3, 1e-4, "put on the ground")
+	world.run(7)
+	world.step(4) -- the server hangs for 4 s
+	equal(t.state(hero), "Transformed", "complete")
+	equal(t.held(enemy.Character), false, "enemy free")
+	near(t.gauges.get(hero), 528 - 2 * 1.6, 1e-6, "drain counted from the 9th second")
+	world.water = 11
+	local swimmer = t.full("Swimmer", Vector3.new(200, 10, 0))
+	t.press(swimmer)
+	equal(swimmer.Character.HumanoidRootPart.Position.Y, 10, "a swimmer is not sent to the bottom")
+end)
+
+scenario("commands: owner", { creatorId = 101 }, function(t)
+	local world = t.world
+	local owner, guest = t.join("Owner", Vector3.new(0, 3, 0)), t.join("Guest", Vector3.new(90, 3, 0))
+	guest.Chatted:Fire("!trans")
+	equal(t.gauges.get(guest), 0, "guest refused")
+	owner.Chatted:Fire("hello !trans")
+	equal(t.gauges.get(owner), 0, "only the exact text")
+	owner.Chatted:Fire("!dummy")
+	equal(#world.workspace:GetChildren(), 2, "no dummy outside Studio")
+	owner.Chatted:Fire("  !TRANS ")
+	equal(t.gauges.get(owner), 528, "filled")
+	world.run(0.3)
+	equal(owner:GetAttribute("TransformGauge"), 528, "and sent")
+end)
+
+scenario("commands: group", { creatorId = 5, creatorType = Enum.CreatorType.Group }, function(t)
+	local guest, owner = t.join("Guest", Vector3.new(0, 3, 0)), t.join("Owner", Vector3.new(0, 3, 50))
+	owner.UserId = 77
+	guest.Chatted:Fire("!trans")
+	owner.Chatted:Fire("!trans")
+	equal(t.gauges.get(guest), 0, "member refused")
+	equal(t.gauges.get(owner), 528, "owner of the group")
+end)
+
+scenario("commands: dummies in Studio", { studio = true }, function(t)
+	local world = t.world
+	local me = t.join("Me", Vector3.new(0, 3, 0))
+	for i = 1, 7 do
+		world.run(1.1)
+		if i == 2 then
+			world.walls[1] = { x = 1000 }
+		end
+		me.Chatted:Fire("!dummy")
+	end
+	local dummies = {}
+	for _, model in world.workspace:GetChildren() do
+		if model.Name == "Mannequin" then
+			table.insert(dummies, t.watch(model))
+		end
+	end
+	equal(#dummies, 5, "five at most")
+	equal(#t.notices(me), 2, "told twice")
+	near((dummies[1].HumanoidRootPart.Position - Vector3.new(0, 3, -12)).Magnitude, 0, 0.01, "12 studs in front, on the ground")
+	near(dummies[1].HumanoidRootPart.CFrame.LookVector.Z, 1, 1e-4, "facing the speaker")
+	me.Chatted:Fire("!trans")
+	world.run(1.1)
+	me.Chatted:Fire("!trans")
+	t.press(me)
+	world.run(1)
+	equal(t.held(dummies[1]), true, "a dummy is a target")
+	world.run(9)
+	equal(dummies[1].Humanoid.Health, 95, "and gets hurt")
+	for _, model in dummies do
+		t.damage.deal({ attacker = me, target = model, amount = 500, kind = "Test" })
+	end
+	world.run(5)
+	equal(#world.workspace:GetChildren(), 1, "dead dummies are removed and do not come back")
+	me.Chatted:Fire("!dummy")
+	equal(#world.workspace:GetChildren(), 2, "room for a new one")
+	for _, model in world.workspace:GetChildren() do
+		if model.Name == "Mannequin" then
+			model.Humanoid.Health = 0
+		end
+	end
+	world.run(5)
+end)
+
+print(`{done - failed} of {done} scenarios passed`)
+if failed > 0 then
+	process.exit(1)
+end
