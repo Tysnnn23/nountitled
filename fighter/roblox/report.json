@@ -1,25 +1,27 @@
 {
  "triangles": {
   "Body_Torso": 4200,
-  "Head": 4200,
+  "Head": 4000,
   "Eyes": 259,
   "Teeth": 420,
   "Tongue": 120,
-  "Hair": 3000,
-  "Arm_R_Transformed": 4600,
-  "Arm_L_Transformed": 5000,
-  "Leg_R_Transformed": 1700,
-  "Leg_L_Transformed": 1700,
-  "Jacket": 3800,
-  "Sash": 2000,
-  "Shorts": 3000,
-  "Fur_Cuffs": 3198,
+  "Hair": 2800,
+  "Arm_R_Transformed": 5800,
+  "Arm_L_Transformed": 7000,
+  "Leg_R_Transformed": 1600,
+  "Leg_L_Transformed": 1600,
+  "Jacket": 4200,
+  "Sash": 2800,
+  "Shorts": 2800,
+  "Fur_Cuffs": 3400,
   "Rope_Necklace": 1500,
-  "Straw_Hat": 1400,
+  "Straw_Hat": 1900,
   "Straw_Hat_Band": 240,
-  "Ink_Outline": 18798
+  "Ink_Body": 12900,
+  "Ink_Limbs": 16000,
+  "Ink_Clothes": 13200
  },
- "total": 59135,
+ "total": 86739,
  "bones": [
   "Root",
   "LowerTorso",
@@ -60,5 +62,10 @@
   "SashTail2",
   "SashTail3"
  ],
- "scale": 0.7265733605922792
+ "scale": 0.7266,
+ "origin": [
+  -0.45085198091852025,
+  1.2679904937224964,
+  0.10116259676218033
+ ]
 }

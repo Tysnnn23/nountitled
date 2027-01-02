@@ -1,5 +1,5 @@
 """Re-reads fighter_rig.fbx in an empty scene, checks it, then renders it in test poses.
-   VF_POSE=stand python check.py <folder> report        |   python check.py <folder> <out.png> <pose> <yaw,pitch> <res> [cx/cy/cz/size]"""
+   python check.py <folder> report        |   python check.py <folder> <out.png> <pose> <yaw,pitch> <res> [cx/cy/cz/size]"""
 import sys, json
 from rig import *
 import look, scene
@@ -16,21 +16,23 @@ def report(folder):
     w = {g.name for o in ms for g in o.vertex_groups}; print("total", tot, "| meshes", len(ms), "| bones", len(ao.data.bones), "| root weighted:", "Root" in w, "| size", np.round(hi - lo, 2), "| feet at", round(lo[2], 3)); print("PROBLEMS:" if bad else "OK: no problem found", *bad, sep="\n  " if bad else " ")
 R = lambda ax, deg: np.array(Matrix.Rotation(np.radians(deg), 3, ax))
 def pose(ao, name):
-    pb = ao.pose.bones; up = bpy.context.view_layer.update; M0 = ao.matrix_world.copy()
-    def turn(n, r, move=(0, 0, 0)): up(); b = pb[n]; m = M0 @ b.matrix; h = m.translation.copy(); b.matrix = M0.inverted() @ (Matrix.Translation(h + Vector(move)) @ Matrix(r.tolist()).to_4x4() @ Matrix.Translation(-h) @ m); up()
-    def arm(n, d, u, elbow=None):
-        m = A(1, 1, 1) if n == "Right" else A(-1, 1, 1); up(); cur = np.array((M0 @ pb[n + "UpperArm"].matrix).to_3x3().normalized()); rest = np.array((M0 @ pb[n + "UpperArm"].bone.matrix_local).to_3x3().normalized()); turn(n + "UpperArm", _f(A(*d), A(*u)).T @ _f(ARM_DIR * m, ARM_UP * m) @ rest @ cur.T)
-        if elbow is not None: turn(n + "LowerArm", elbow)
+    """test poses, all reached from the pose of the video by turning bones only"""
+    pb = ao.pose.bones; up = bpy.context.view_layer.update; M0 = ao.matrix_world.copy(); at = lambda n: np.array((M0 @ pb[n].matrix).translation)
+    def turn(n, r, move=(0, 0, 0)): up(); b = pb[n]; m = M0 @ b.matrix; h = m.translation.copy(); b.matrix = M0.inverted() @ (Matrix.Translation(h + Vector(move)) @ Matrix(np.asarray(r).tolist()).to_4x4() @ Matrix.Translation(-h) @ m); up()
+    def aim(n, child, d, roll=0): up(); a = Vector(unit(at(child) - at(n)).tolist()); d = Vector(unit(A(*d)).tolist()); turn(n, np.array(Matrix.Rotation(np.radians(roll), 3, d)) @ np.array(a.rotation_difference(d).to_matrix()))
+    def arm(n, d, d2=None, roll=0): aim(n + "UpperArm", n + "LowerArm", d, roll); aim(n + "LowerArm", n + "Hand", d2 or d)
+    def leg(n, d, d2, foot=0): aim(n + "UpperLeg", n + "LowerLeg", d); aim(n + "LowerLeg", n + "Foot", d2); turn(n + "Foot", R("X", foot))
     def swell(names, centre, f):
-        up(); c = np.array((M0 @ pb[centre].matrix).translation)
-        for n in names: p = np.array((M0 @ pb[n].matrix).translation); turn(n, np.eye(3), (p - c) * (f - 1))
-    def legs(a, b, c=0, d=0): turn("RightUpperLeg", R("X", a)); turn("RightLowerLeg", R("X", b)); turn("LeftUpperLeg", R("X", c)); turn("LeftLowerLeg", R("X", d))
-    if name == "punch": turn("UpperTorso", R("X", 12) @ R("Z", 14)); turn("Head", R("X", -10) @ R("Z", -12)); arm("Right", (.12, -1, -.05), (.1, 0, 1)); arm("Left", (.95, .35, .15), (0, -.2, 1), R("X", -70)); legs(-38, 52, 22, 22)
-    if name == "video": turn("LowerTorso", R("X", -8)); turn("Head", R("X", 12)); arm("Right", (-.15, -1, -.25), (.1, 0, 1)); arm("Left", (.75, .1, .65), (-.5, -.2, .8)); legs(-75, 95, -75, 95)
-    if name == "giant": turn("UpperTorso", R("X", 10) @ R("Z", 18)); arm("Right", (.0, -1, .0), (.1, 0, 1)); swell([f"RightFist{i}" for i in (1, 2, 3, 4)], "RightHand", 2.6); arm("Left", (.8, .5, -.4), (-.5, -.2, .8)); legs(-30, 35, 25, 20)
-    if name == "kick": turn("LowerTorso", R("X", -18)); turn("UpperTorso", R("X", 14)); arm("Right", (-.8, .3, -.3), (-.3, -.3, 1)); arm("Left", (.8, .3, -.3), (.3, -.3, 1)); legs(35, 70, -78, 5)
-    if name == "slim": swell([f"TorsoVolume{i}" for i in (1, 2, 3)], "UpperTorso", .72); [swell([f"{s}ArmVolume{i}" for i in (1, 2, 3)], s + "UpperArm", .6) for s in ("Right", "Left")]; [swell([f"{s}Fist{i}" for i in (1, 2, 3, 4)], s + "Hand", .6) for s in ("Right", "Left")]
-def _f(d, u): d = unit(d); u = unit(u - d * (u @ d)); return np.stack([np.cross(u, d), u, d])
+        up(); c = at(centre)
+        for n in names: turn(n, np.eye(3), (at(n) - c) * (f - 1))
+    upright = lambda: turn("LowerTorso", np.stack([L(1, 0, 0) - L(0, 0, 0), L(0, 1, 0) - L(0, 0, 0), L(0, 0, 1) - L(0, 0, 0)], 1).T)          # takes away the tilt the trunk has in the video
+    fist = [f"RightFist{i}" for i in (1, 2, 3, 4)]
+    if name == "rest": return
+    upright()
+    if name == "stand": arm("Right", (-.62, -.15, -.75), (-.35, -.35, -.87)); turn("LeftUpperArm", np.eye(3), (.1, .05, -.95)); arm("Left", (.62, -.15, -.75), (.35, -.35, -.87)); leg("Right", (-.2, -.06, -1), (-.06, .06, -1)); leg("Left", (.2, -.06, -1), (.06, .06, -1))
+    if name == "punch": turn("UpperTorso", R("X", 10) @ R("Z", 12)); arm("Right", (.12, -1, -.05)); arm("Left", (.8, .35, -.3), (.5, -.75, .1)); leg("Right", (-.2, -.6, -.8), (0, .25, -1)); leg("Left", (.25, .35, -.9), (.05, .7, -.7))
+    if name == "giant": turn("UpperTorso", R("X", 8) @ R("Z", 14)); arm("Right", (0, -1, 0)); swell(fist, "RightHand", 2.6); arm("Left", (.8, .5, -.4)); leg("Right", (-.2, -.5, -.85), (0, .2, -1)); leg("Left", (.25, .4, -.9), (.05, .6, -.8))
+    if name == "kick": turn("LowerTorso", R("X", -18)); arm("Right", (-.8, .3, -.3)); arm("Left", (.8, .3, -.3)); leg("Right", (-.15, .3, -1), (0, 1, -.35)); leg("Left", (.1, -1, .1), (.05, -1, .15), -50)
 def flat(ms):
     for o in ms:
         for i, m in enumerate(o.data.materials): t = [x.image for x in m.node_tree.nodes if x.type == "TEX_IMAGE"]; o.data.materials[i] = scene.ink_material() if not t else emit(m.name, t[0])

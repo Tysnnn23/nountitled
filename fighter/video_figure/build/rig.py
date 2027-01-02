@@ -1,15 +1,15 @@
-"""Game rig: bones, weights (4 at most per vertex), light triangle meshes, one ink hull, FBX for Roblox Studio.
-   VF_POSE=stand VF_CACHE=<standing cache> VF_TEX=<textures> python rig.py <out folder> <part..>  (phase 1, can run in parallel), then  python rig.py <out folder>"""
+"""Shared tools of the Roblox rig: weights (4 at most per vertex), light triangle meshes, drawings copied onto them, even ink outline, FBX export.  Run through rig_video.py"""
 import sys, json
 from mesh import *
 from pose import *
 from scene import PARTS
 from mathutils import Vector, Matrix
 STUDS = 9.0                                                                                # height in studs, feet to hair tips
-TRIS = dict(torso=4200, head=4200, eyes=260, teeth=420, tongue=120, hair=3000, armR=4600, armL=5000, legR=1700, legL=1700, jacket=3800, sash=2000, shorts=3000, fur=3200, rope=1500, hat=1400, band=240)
-INK = dict(torso=1900, head=1700, hair=1900, armR=2100, armL=2300, legR=800, legL=800, jacket=2100, sash=1100, shorts=1500, fur=1700, hat=900)
+TRIS = dict(torso=4200, head=4000, eyes=260, teeth=420, tongue=120, hair=2800, armR=5800, armL=7000, legR=1600, legL=1600, jacket=4200, sash=2800, shorts=2800, fur=3400, rope=1500, hat=1900, band=240)
+INK = dict(Ink_Body=("torso", "head", "hair", "hat"), Ink_Limbs=("armR", "armL", "legR", "legL"), Ink_Clothes=("jacket", "sash", "shorts", "fur"))          # the outline: each light mesh pushed outward and turned inside out, so the line is even everywhere
 SIZE = dict(torso=2048, head=2048, armR=2048, armL=2048, jacket=2048, shorts=1024, legR=1024, legL=1024, hair=512, fur=1024, sash=1024, rope=512, hat=1024, band=256, eyes=1024, teeth=512, tongue=512)
 REDRAW = ("torso", "head", "armR", "armL", "legR", "legL", "jacket", "shorts", "fur", "sash")
+INK_SCALE = 1.25
 WRIST, ELBOW, LEN = 3.95, 2.35, 5.355                                                      # along the arm, from the shoulder
 L = lambda *p: torso(A(*p))
 
@@ -92,9 +92,13 @@ def redraw(ob, p, size, src, dst):
     from PIL import Image; from plate import Canvas; from scipy.spatial import cKDTree
     me = ob.data; bpy.context.view_layer.objects.active = ob; bpy.ops.object.select_all(action="DESELECT"); ob.select_set(True); bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT"); bpy.ops.uv.smart_project(angle_limit=np.radians(66), island_margin=.006, area_weight=.3); bpy.ops.object.mode_set(mode="OBJECT"); me = ob.data
     uv = np.zeros(len(me.loops) * 2); me.uv_layers[0].data.foreach_get("uv", uv); uv = np.clip(uv, 0, 1).reshape(-1, 3, 2); me.uv_layers[0].data.foreach_set("uv", uv.ravel()); T = np.array([list(f.vertices) for f in me.polygons]); W = coords(me)
-    V, F, u, _ = load(p); im = np.asarray(Image.open(src).convert("RGB")).astype(np.float32); h = len(im); a = Canvas(V, F, u, V, min(h, int(size * 1.0))); col = im[np.clip(((1 - a.UV[:, 1]) * h).astype(int), 0, h - 1), np.clip((a.UV[:, 0] * h).astype(int), 0, h - 1)]
+    V, F, u, _ = load(p + "_drawn" if os.path.exists(f"{CACHE}/{p}_drawn.npz") else p); im = np.asarray(Image.open(src).convert("RGB")).astype(np.float32); h = len(im); a = Canvas(V, F, u, V, min(h, int(size * 1.0))); col = im[np.clip(((1 - a.UV[:, 1]) * h).astype(int), 0, h - 1), np.clip((a.UV[:, 0] * h).astype(int), 0, h - 1)]
     b = Canvas(W, np.column_stack([T, T[:, 2]]), np.concatenate([uv, uv[:, 2:]], 1).reshape(-1, 2), W, size); from scipy.ndimage import binary_erosion; inner = binary_erosion(a.m, np.ones((3, 3)), 2)[a.m]; a.P, a.N, col = a.P[inner], a.N[inner], col[inner]          # the rim of the islands holds padding, not drawing
-    d, i = cKDTree(a.P, balanced_tree=False, compact_nodes=False).query(b.P, 6, workers=int(os.environ.get('CORES', 4))); same = (a.N[i] * b.N[:, None]).sum(2); w = np.clip(same, .02, 1) ** 2 / (d + 2e-3) ** 2; b.c = ((col[i] * w[..., None]).sum(1) / w.sum(1)[:, None]).astype(np.float32); b.save(dst)
+    d, i = cKDTree(a.P, balanced_tree=False, compact_nodes=False).query(b.P, 6, workers=int(os.environ.get('CORES', 4))); same = (a.N[i] * b.N[:, None]).sum(2); w = np.clip(same, .02, 1) ** 2 / (d + 2e-3) ** 2; b.c = ((col[i] * w[..., None]).sum(1) / w.sum(1)[:, None]).astype(np.float32); b.c = hidden(b, d[:, 0]) if p == "armL" else b.c; b.save(dst)
+def hidden(b, d):
+    """what the folded elbow hides has no drawing in the video: plain black coating with a few red strands along the arm"""
+    P = b.P; a = unit(P.max(0) - P.min(0)); t = P @ a; q = P - t[:, None] * a; wob = .10 * np.sin(2.1 * t + 3 * q[:, 0]); s = np.sin(7.5 * q[:, 1] + 5 * q[:, 2] + 9 * wob + 1.3 * np.sin(1.7 * t)) * (.75 + .25 * np.sin(2.6 * t + 4 * q[:, 0])); c = np.where((s > .90)[:, None], A(196, 30, 60), np.where((s > .80)[:, None], A(120, 14, 34), A(17, 14, 18)))
+    k = step(.24, .27, d)[:, None]; return (b.c * (1 - k) + c * k).astype(np.float32)
 def put_weights(ob, W):
     n = len(ob.data.vertices); names = list(W); M = np.clip(np.stack([np.broadcast_to(W[k], n) for k in names], 1), 0, None); order = np.argsort(-M, 1); keep = np.zeros_like(M, bool); np.put_along_axis(keep, order[:, :4], True, 1); M = M * (keep & (M > 1e-3)); M /= M.sum(1, keepdims=True)
     for j, k in enumerate(names):
@@ -114,28 +118,31 @@ def light(p, out):
     """phase 1, one part per process: light mesh, its texture and the light hull"""
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None; bpy.ops.wm.read_factory_settings(use_empty=True); name = PARTS[p][0]; s = SIZE[p]; tex = f"{out}/textures"; os.makedirs(tex, exist_ok=True); TEX = os.environ["VF_TEX"]; link = bpy.context.scene.collection.objects.link; V, F, u, _ = load(p); tri = lambda me: np.array([list(f.vertices) for f in me.polygons])
-    ob = bpy.data.objects.new(name, to_mesh(V, F, u, name)); link(ob); decimate(ob, TRIS[p])
-    if p in REDRAW: redraw(ob, p, s, f"{TEX}/{p}.png", f"{tex}/{name}.png")
+    ob = bpy.data.objects.new(name, to_mesh(V, F, u, name)); link(ob); decimate(ob, TRIS[p]); src = f"{TEX}/{p}.png"
+    if p == "torso" and os.path.exists(f"{TEX}/markings.png"): a = Image.open(src).convert("RGBA"); a.alpha_composite(Image.open(f"{TEX}/markings.png").convert("RGBA")); src = f"{CACHE}/torso_marked.png"; a.convert("RGB").save(src, compress_level=1)          # markings and scar become part of the skin
+    if p in REDRAW: redraw(ob, p, s, src, f"{tex}/{name}.png")
     else: Image.open(f"{TEX}/{p}.png").convert("RGB").resize((s, s), Image.LANCZOS).save(f"{tex}/{name}.png", optimize=True)
     me = ob.data; uv = np.zeros(len(me.loops) * 2); me.uv_layers[0].data.foreach_get("uv", uv); r = dict(V=coords(me), F=tri(me), uv=np.clip(uv, 0, 1))
-    if p in INK: h = bpy.data.objects.new("h", to_mesh(V, F, None, "h")); link(h); decimate(h, INK[p]); r.update(hV=coords(h.data), hF=tri(h.data))
     np.savez_compressed(f"{CACHE}/light_{p}.npz", **r); print("light", p, len(r["F"]), flush=True)
 def raw(name, V, F, uv=None):
     me = bpy.data.meshes.new(name); me.from_pydata(V.tolist(), [], F.tolist())
     if uv is not None: me.uv_layers.new(name="UVMap").data.foreach_set("uv", uv)
     me.polygons.foreach_set("use_smooth", [True] * len(F)); me.update(); ob = bpy.data.objects.new(name, me); bpy.context.scene.collection.objects.link(ob); return ob
-def build(out):
+def build(out, B=None, weights=weights, z0=None, k=None):
     from PIL import Image
-    Image.MAX_IMAGE_PIXELS = None; bpy.ops.wm.read_factory_settings(use_empty=True); import addon_utils; addon_utils.enable("io_scene_fbx", default_set=True); sc = bpy.context.scene; B = skeleton(); tex = f"{out}/textures"; os.makedirs(tex, exist_ok=True); TEX = os.environ["VF_TEX"]
-    top = load("hair")[0][:, 2].max(); z0 = A(0, 0, min(load(p)[0][:, 2].min() for p in ('legR', 'legL'))); k = STUDS / (top - z0[2]); arm = bpy.data.armatures.new("Rig"); ao = bpy.data.objects.new("Rig", arm); sc.collection.objects.link(ao); bpy.context.view_layer.objects.active = ao; bpy.ops.object.mode_set(mode="EDIT")
-    for n, (p, par) in B.items(): e = arm.edit_bones.new(n); e.head = Vector((p - (z0 if par else 0)) * k); e.tail = e.head + Vector((0, 0, .35)); e.roll = 0; e.parent = arm.edit_bones[par] if par else None; e.use_deform = n != "Root"           # every bone keeps the axes of the world: simpler to animate by script
-    bpy.ops.object.mode_set(mode="OBJECT"); rep = {}; hulls = []
+    Image.MAX_IMAGE_PIXELS = None; bpy.ops.wm.read_factory_settings(use_empty=True); import addon_utils; addon_utils.enable("io_scene_fbx", default_set=True); sc = bpy.context.scene; B = B or skeleton(); tex = f"{out}/textures"; os.makedirs(tex, exist_ok=True); TEX = os.environ["VF_TEX"]
+    if k is None: top = load("hair")[0][:, 2].max(); z0 = A(0, 0, min(load(p)[0][:, 2].min() for p in ("legR", "legL"))); k = STUDS / (top - z0[2]); B["Root"] = (z0, None)
+    arm = bpy.data.armatures.new("Rig"); ao = bpy.data.objects.new("Rig", arm); sc.collection.objects.link(ao); bpy.context.view_layer.objects.active = ao; bpy.ops.object.mode_set(mode="EDIT")
+    for n, (p, par) in B.items(): e = arm.edit_bones.new(n); e.head = Vector((p - z0) * k); e.tail = e.head + Vector((0, 0, .35)); e.roll = 0; e.parent = arm.edit_bones[par] if par else None; e.use_deform = n != "Root"           # every bone keeps the axes of the world: simpler to animate by script
+    bpy.ops.object.mode_set(mode="OBJECT"); rep = {}; hulls = {}; group = {p: g for g, l in INK.items() for p in l}
     def attach(ob): ob.parent = ao; m = ob.modifiers.new("Rig", "ARMATURE"); m.object = ao
     for p in TRIS:
         name = PARTS[p][0]; d = np.load(f"{CACHE}/light_{p}.npz"); q = lambda F: np.column_stack([F, F[:, 2]]); ob = raw(name, (d["V"] - z0) * k, d["F"], d["uv"]); put_weights(ob, weights(p, d["V"], q(d["F"]), B)); ob.data.materials.append(material(name, f"{tex}/{name}.png")); attach(ob); rep[name] = len(d["F"])
-        if p in INK: V, F = d["hV"], d["hF"]; h = raw("Ink_" + p, (V + normals(V, q(F)) * PARTS[p][2] * 1.25 - z0) * k, F[:, ::-1]); put_weights(h, weights(p, V, q(F), B)); hulls.append(h)
-    bpy.ops.object.select_all(action="DESELECT"); [h.select_set(True) for h in hulls]; bpy.context.view_layer.objects.active = hulls[0]; bpy.ops.object.join(); h = bpy.context.view_layer.objects.active; h.name = h.data.name = "Ink_Outline"; h.data.materials.clear(); h.data.materials.append(material("Ink_Outline", None)); uv = h.data.uv_layers or [h.data.uv_layers.new(name="UVMap")]; h.data.polygons.foreach_set("use_smooth", [True] * len(h.data.polygons)); attach(h); rep["Ink_Outline"] = len(h.data.polygons)
+        if p in group: V, F = d["V"], d["F"]; h = raw("Ink_" + p, (V + normals(V, q(F)) * PARTS[p][2] * INK_SCALE - z0) * k, F[:, ::-1]); put_weights(h, weights(p, V, q(F), B)); hulls.setdefault(group[p], []).append(h)
+    ink = material("Ink_Outline", None)
+    for g, l in hulls.items():
+        bpy.ops.object.select_all(action="DESELECT"); [h.select_set(True) for h in l]; bpy.context.view_layer.objects.active = l[0]; bpy.ops.object.join(); h = l[0]; h.name = h.data.name = g; h.data.materials.clear(); h.data.materials.append(ink); h.data.uv_layers.new(name="UVMap"); h.data.polygons.foreach_set("use_smooth", [True] * len(h.data.polygons)); attach(h); rep[g] = len(h.data.polygons)
     bpy.ops.wm.save_as_mainfile(filepath=f"{out}/fighter_rig.blend", compress=True); bpy.ops.file.make_paths_relative(); bpy.ops.wm.save_mainfile(compress=True); bpy.ops.file.make_paths_absolute()
     bpy.ops.export_scene.fbx(filepath=f"{out}/fighter_rig.fbx", object_types={"ARMATURE", "MESH"}, global_scale=.01, apply_scale_options="FBX_SCALE_UNITS", add_leaf_bones=False, bake_anim=False, use_armature_deform_only=False, mesh_smooth_type="FACE", path_mode="COPY", embed_textures=True, axis_forward="-Z", axis_up="Y")
-    json.dump(dict(triangles=rep, total=sum(rep.values()), bones=list(B), scale=k), open(f"{out}/report.json", "w"), indent=1); print(json.dumps(rep), "total", sum(rep.values()), "bones", len(B), "scale", round(k, 4))
+    json.dump(dict(triangles=rep, total=sum(rep.values()), bones=list(B), scale=k, origin=[float(q) for q in z0]), open(f"{out}/report.json", "w"), indent=1); print(json.dumps(rep), "total", sum(rep.values()), "bones", len(B), "scale", round(k, 4))
 if __name__ == "__main__": [light(p, sys.argv[1]) for p in sys.argv[2:]] if len(sys.argv) > 2 else build(sys.argv[1])

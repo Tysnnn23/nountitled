@@ -87,6 +87,11 @@ def arm_left():
                             (place(598, 60, .4), place(630, 50, .9), .60, .12), (place(610, 82, .3), place(638, 68, .8), .56, .12)])
 
 
+def arm_left_parts():
+    """the same left arm in two closed volumes, upper arm / forearm with fist, so that the elbow can open: folded, they give the same outside as arm_left()"""
+    a = arm_left(); up = Form(); [up.add(ball(c, np.asarray(r) * (.97 if i == 4 else 1)), k) for i, (c, _, r, k) in enumerate(a.spec[:5])]; return up, Arm(a.C, a.R, True, a.spec[4:]), a.pts
+
+
 def arm_mirror():
     """standing figure: the left arm takes the volumes of the right one, with its own fist (still in the punching position; pose.arm_stand lowers it)"""
     a = arm_right(); m = A(-1, 1, 1); b = Arm(a.C * m, a.R * m * A([-1], [1], [1]), True, [(tuple(p * m), None if q is None else tuple(q * m), r, k) for p, q, r, k in a.spec]); return b
@@ -118,5 +123,6 @@ if __name__ == "__main__":
     if "torso" in w: f = Torso(); V, F, u = sculpt(f, (-2.9, -2.6, -1.6), (2.9, 2.2, 5.9), .045, 9000); save("torso", torso(V), F, u, V)
     for n, g in (("armR", arm_right), ("armL", arm_left)):
         if n in w: a = g(); lo, hi = box(a.pts, 1.75); V, F, u = sculpt(a, lo, hi, .040, 13000); save(n, V, F, u)
+    if "armL_parts" in w: up, fore, p = arm_left_parts(); lo, hi = box(p, 1.75); ps = [sculpt(g, lo, hi, .045, 9000, 0) for g in (up, fore)]; V, F, u = join(ps); save("armL", V, F, u)
     for n, g in (("legR", leg_right), ("legL", leg_left)):
         if n in w: a = g(); lo, hi = box([a.K, a.N, a.T], .95); V, F, u = sculpt(a, lo, hi, .024, 5000); save(n, V, F, u)
