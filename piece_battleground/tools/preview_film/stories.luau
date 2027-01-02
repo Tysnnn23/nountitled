@@ -132,15 +132,15 @@ local function side(keys: { { number } }, place: Vector3?) -- t, then where the 
 		return eye, focus, fov
 	end
 end
-local FLANK = side({ -- his right side, where the arm is
-	{ 0.38, 5.2, 2.5, 84, 5.6, 20, 43 },
-	{ 0.74, 4.5, 16, 92, 5, 21, 44 },
-	{ 0.86, 4.5, 16, 92, 5, 21, 44 },
-	{ 1.4, 4.8, 18, 88, 6, 24, 46 },
+local FLANK = side({ -- his left side, where the arm is: he flies to the left of the picture, as in the video
+	{ 0.38, 5.2, 2.5, -84, 5.6, 20, 43 },
+	{ 0.74, 4.5, 15, -92, 5, 21, 46 },
+	{ 0.86, 4.5, 15, -92, 5, 21, 46 },
+	{ 1.4, 4.8, 15, -88, 6, 24, 48 },
 })
--- The eyes of the player: he looks at the enemy, aims, strikes, then turns his camera to see how far he goes: the fighter hides an enemy who is
--- right in front of him. t, yaw, pitch, zoom
-local EYES = { { -0.75, 42, -15, 12.5 }, { -0.08, 0, -21, 12.5 }, { 0.8, 0, -21, 12.5 }, { 1.35, 30, -14, 13 } }
+-- The eyes of the player: he looks at the enemy, aims, strikes, and does not touch his camera any more: what it shows of the blow is what CameraRig
+-- does by itself. t, yaw, pitch, zoom
+local EYES = { { -0.75, 42, -15, 12.5 }, { -0.08, 0, -17, 12.5 } }
 local BEHIND = { { 0, 0, -17, 12.5 } } -- he strikes where the camera looks
 local function press(t: number)
 	return t >= 0 and t < 0.2
@@ -152,16 +152,16 @@ function Stories.kong(setting)
 		{ start = 10.5, from = -0.35, to = 2, caption = "De côté", camera = FLANK },
 		{ start = 17, from = 0.3, to = 1, pace = 0.25, caption = "Ralenti", camera = FLANK },
 		{ start = 24.5, from = -1.3, to = 1.8, caption = "Enchaîné après les coups", clicks = -1.05, picks = -0.1, camera = side({
-			{ -1, 4.8, 4, 44, 8.5, 19, 50 },
-			{ 0.45, 4.8, 7, 50, 8, 19, 50 },
-			{ 0.8, 4.6, 12, 54, 7.5, 20, 54 },
-			{ 1.8, 4.6, 14, 42, 8, 22, 54 },
+			{ -1, 4.8, 4, -44, 8.5, 19, 50 },
+			{ 0.45, 4.8, 7, -50, 8, 19, 50 },
+			{ 0.8, 4.6, 12, -54, 7.5, 20, 54 },
+			{ 1.8, 4.6, 14, -42, 8, 22, 54 },
 		}) },
 		{ start = 31, from = -0.35, to = 2, caption = "Contre un mur", place = YARD, spot = AWAY, camera = side({
-			{ 0.4, 5, 4, 46, 9, 19, 50 },
-			{ 0.74, 4.8, 16, 58, 8, 20, 52 },
-			{ 1, 4.8, 16, 58, 8, 20, 52 },
-			{ 2, 5, 15, 48, 9, 24, 52 },
+			{ 0.4, 5, 4, -46, 9, 19, 50 },
+			{ 0.74, 4.8, 16, -58, 8, 20, 52 },
+			{ 1, 4.8, 16, -58, 8, 20, 52 },
+			{ 2, 5, 15, -48, 9, 24, 52 },
 		}, YARD) },
 	}
 	local length, captions = 0, {}
@@ -174,8 +174,8 @@ function Stories.kong(setting)
 	end
 	local posts = {}
 	for i = 0, 8 do
-		table.insert(posts, { -15, 8 - 14 * i })
-		table.insert(posts, { 34, 1 - 14 * i })
+		table.insert(posts, { 15, 8 - 14 * i }) -- none between him and the cameras that stand on his left
+		table.insert(posts, { -34, 1 - 14 * i })
 	end
 	local function takeAt(t: number)
 		for i = #takes, 2, -1 do

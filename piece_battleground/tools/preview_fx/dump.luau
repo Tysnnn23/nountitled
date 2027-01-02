@@ -59,15 +59,15 @@ local fixed = {}
 for n in string.gmatch(view, "[^,]+") do
 	table.insert(fixed, tonumber(n))
 end
-local target = {}
+local aim = {}
 for n in string.gmatch(process.env.LOOK or "0,5,0", "[^,]+") do
-	table.insert(target, tonumber(n))
+	table.insert(aim, tonumber(n))
 end
 local kong, rules = nil, world.Config.Attacks.KongGun -- age of the Kong Gun
 local function shoot(t)
 	local camera = world.camera
 	if #fixed == 3 then
-		camera.CFrame, camera.FieldOfView = CFrame.lookAt(place + Vector3.new(fixed[1], fixed[2], fixed[3]), place + Vector3.new(target[1], target[2], target[3])), tonumber(process.env.FOV or "45")
+		camera.CFrame, camera.FieldOfView = CFrame.lookAt(place + Vector3.new(fixed[1], fixed[2], fixed[3]), place + Vector3.new(aim[1], aim[2], aim[3])), tonumber(process.env.FOV or "45")
 		return
 	end
 	local focus = Vector3.new(0, 4.5 + world.Config.Look.CameraHeight * world.Timeline.smooth(6, 8.2, t), 0)

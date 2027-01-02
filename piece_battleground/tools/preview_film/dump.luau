@@ -357,7 +357,9 @@ if story.takes then
 			release = function() end,
 			ragdoll = function(_, seconds: number, velocity: Vector3)
 				local flat = velocity * FLAT
-				throw(target, flat.Unit, flat.Magnitude, velocity.Y, seconds)
+				post(function() -- the player sees it when he sees the blow, not before
+					throw(target, flat.Unit, flat.Magnitude, velocity.Y, seconds)
+				end)
 				return true
 			end,
 		},
