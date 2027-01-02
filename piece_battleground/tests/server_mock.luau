@@ -76,7 +76,7 @@ local DEFAULTS = {
 	},
 	Player = { UserId = 0, Neutral = true },
 	HumanoidDescription = { HeadColor = 0, LeftArmColor = 0, RightArmColor = 0, TorsoColor = 0, LeftLegColor = 0, RightLegColor = 0 },
-	Workspace = {}, Players = {}, Model = {}, Folder = {}, Tool = {}, ForceField = {}, RemoteEvent = {}, ModuleScript = {}, Script = {}, Backpack = {}, Team = {},
+	Workspace = {}, Terrain = {}, Players = {}, Model = {}, Folder = {}, Tool = {}, ForceField = {}, RemoteEvent = {}, ModuleScript = {}, Script = {}, Backpack = {}, Team = {},
 }
 local OPTIONAL = { -- properties that may be nil
 	Motor6D = { Part0 = true, Part1 = true }, BallSocketConstraint = { Attachment0 = true, Attachment1 = true }, AnimationConstraint = { Attachment0 = true, Attachment1 = true },
@@ -292,6 +292,11 @@ local JOINTS = { -- name, parent part, moving part
 	{ "RightHip", "LowerTorso", "RightUpperLeg" }, { "RightKnee", "RightUpperLeg", "RightLowerLeg" }, { "RightAnkle", "RightLowerLeg", "RightFoot" },
 }
 
+-- What a humanoid does to its parts each time it enters a state: the limbs do not collide.
+local function isSolid(partName)
+	return string.find(partName, "Torso") ~= nil or table.find({ "HumanoidRootPart", "Head", "CollisionPart" }, partName) ~= nil
+end
+
 -- upgraded: the newer avatars, AnimationConstraint with sockets already in place on some joints.
 function Mock.character(name, position, upgraded)
 	local model = new("Model")
@@ -302,7 +307,7 @@ function Mock.character(name, position, upgraded)
 			found = new("Part")
 			found.Name, found.Parent = partName, model
 			found.CFrame = CFrame.new(position)
-			found.CanCollide = string.find(partName, "Torso") ~= nil or partName == "HumanoidRootPart" or partName == "Head"
+			found.CanCollide = isSolid(partName)
 			if partName == "HumanoidRootPart" then
 				found.Size = Vector3.new(2, 2, 1)
 			end
@@ -368,27 +373,42 @@ local INNER = { -- local tables of the modules, read at the end of each scenario
 function Mock.world(options)
 	options = options or {}
 	connections = 0
-	local world = { now = 1000.25, warnings = {}, walls = {}, delayed = {} }
+	local world = { now = 1000.25, warnings = {}, walls = {}, floors = {}, delayed = {} }
 	local workspace, players, replicated = new("Workspace"), new("Players"), new("Folder")
 	workspace.Name = "Workspace"
+	rawset(workspace, "Terrain", new("Terrain"))
 	world.workspace, world.players, world.replicated = workspace, players, replicated
 	local heartbeat = newSignal()
-	local function raycast(_, from, step, params)
-		local best, bestPart = 1, nil
-		if step.Y < 0 and from.Y >= 0 and from.Y + step.Y <= 0 then -- the ground is y = 0
-			best, bestPart = from.Y / -step.Y, "ground"
-		end
-		for _, wall in world.walls do -- planes x = wall.x, over the whole z
-			local k = (wall.x - from.X) / step.X
+	-- The world: terrain at y = 0, flat floors made of parts ({ from, to, y } along x), walls (planes x = wall.x), and a sea
+	-- whose surface is at world.water. A ray that starts under water does not find the surface.
+	local function cast(from, step, params, halfWidth)
+		assert(from.X == from.X and step.X == step.X, "invalid input") -- Blockcast throws for it
+		local onlyTerrain = params.FilterType == Enum.RaycastFilterType.Include
+		assert(not onlyTerrain or params.FilterDescendantsInstances[1] == workspace.Terrain)
+		local best, bestPart, material = 1, nil, Enum.Material.Plastic
+		local function try(k, part, its)
 			if k >= 0 and k <= best then
-				best, bestPart = k, wall
+				best, bestPart, material = k, part, its
 			end
 		end
-		local material = Enum.Material.Plastic
-		if world.water and not params.IgnoreWater and from.Y >= world.water and from.Y + step.Y < world.water then
-			best, bestPart, material = (from.Y - world.water) / -step.Y, "water", Enum.Material.Water
+		if step.Y < 0 then
+			try((from.Y - 0) / -step.Y, "ground", Enum.Material.Plastic)
+			if world.water and not params.IgnoreWater and from.Y > world.water then
+				try((from.Y - world.water) / -step.Y, "water", Enum.Material.Water)
+			end
 		end
-		assert(params.FilterType == Enum.RaycastFilterType.Exclude)
+		if not onlyTerrain then
+			for _, floor in world.floors do
+				if step.Y < 0 and from.X + halfWidth >= floor.from and from.X - halfWidth <= floor.to then
+					try((from.Y - floor.y) / -step.Y, floor, Enum.Material.Wood)
+				end
+			end
+			for _, wall in world.walls do
+				if step.X ~= 0 then
+					try((wall.x - from.X) / step.X, wall, Enum.Material.Plastic)
+				end
+			end
+		end
 		if not bestPart then
 			return nil
 		end
@@ -397,7 +417,12 @@ function Mock.world(options)
 	rawset(workspace, "GetServerTimeNow", function()
 		return world.now
 	end)
-	rawset(workspace, "Raycast", raycast)
+	rawset(workspace, "Raycast", function(_, from, step, params)
+		return cast(from, step, params, 0)
+	end)
+	rawset(workspace, "Blockcast", function(_, frame, size, step, params)
+		return cast(frame.Position, step, params, size.X / 2)
+	end)
 	rawset(players, "GetPlayers", function()
 		local list = {}
 		for _, child in players:GetChildren() do
@@ -506,6 +531,16 @@ function Mock.world(options)
 		world.now += dt
 		for _, model in workspace:GetChildren() do
 			local root = model:IsA("Model") and model:FindFirstChild("HumanoidRootPart")
+			local humanoid = root and model:FindFirstChildOfClass("Humanoid")
+			local state = humanoid and (if humanoid.PlatformStand then "PlatformStanding" else "Running")
+			if state and data[humanoid].entered ~= state then
+				data[humanoid].entered = state
+				for _, part in model:GetChildren() do
+					if part:IsA("BasePart") then
+						part.CanCollide = isSolid(part.Name)
+					end
+				end
+			end
 			if not root or root.Anchored then
 				continue
 			end

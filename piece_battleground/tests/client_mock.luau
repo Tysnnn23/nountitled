@@ -52,7 +52,7 @@ local state = setmetatable({}, { __mode = "k" }) -- instance -> hidden fields
 local methods = {}
 local EVENTS = {
 	ChildAdded = true, ChildRemoved = true, DescendantAdded = true, DescendantRemoving = true, Activated = true,
-	Ended = true, Loaded = true, CharacterAdded = true, CharacterRemoving = true, PreRender = true, Heartbeat = true,
+	Ended = true, Loaded = true, CharacterAdded = true, CharacterRemoving = true, PreRender = true, PreSimulation = true, PostSimulation = true,
 	OnClientEvent = true, StateChanged = true, Destroying = true,
 }
 local EXTRA = { -- read-only or engine values that a test may set
@@ -66,7 +66,7 @@ local EXTRA = { -- read-only or engine values that a test may set
 	GuiService = { ReducedMotionEnabled = false },
 	UserInputService = { VREnabled = false, TouchEnabled = false, KeyboardEnabled = true, PreferredInput = false },
 	Players = { LocalPlayer = false },
-	Player = { Character = false },
+	Player = { Character = false, Team = false },
 }
 
 local function isA(class, wanted)
@@ -323,7 +323,7 @@ Mock.CFrame = setmetatable({
 -- World -------------------------------------------------------------------------------------------------------------------
 -- fakes: { ["Rig"] = module table } replace files of src/.
 function Mock.client(fakes)
-	local client = { now = 1000, bound = {}, warnings = {}, requests = {}, binds = {}, walls = nil, ground = true }
+	local client = { now = 1000, bound = {}, warnings = {}, requests = {}, binds = {}, preloaded = {}, walls = nil, ground = true, sea = nil, near = {} }
 	local make, extend = Mock.make, Mock.extend
 	local game = Instance.new("DataModel")
 	local services = {}
@@ -339,10 +339,18 @@ function Mock.client(fakes)
 			local hit = client.walls and client.walls(from, direction.Unit, direction.Magnitude, radius)
 			return hit and { Distance = hit } or nil
 		end,
-		Raycast = function()
-			return if client.ground then {} else nil
+		Raycast = function(_, from, direction, params)
+			if params.IgnoreWater then
+				return if client.ground then { Material = Mock.Enum.Material.Grass } else nil
+			end
+			local sea = client.sea -- height of the surface; not seen by a ray that starts under it
+			return if sea and from.Y > sea and from.Y + direction.Y <= sea then { Material = Mock.Enum.Material.Water } else nil
+		end,
+		GetPartBoundsInBox = function()
+			return client.near
 		end,
 	})
+	make("Terrain", "Terrain", workspace)
 	services.Workspace = workspace
 	client.camera = make("Camera", "Camera", workspace, { CameraType = roblox.Enum.CameraType.Custom, FieldOfView = 70 })
 	workspace.CurrentCamera = client.camera
@@ -372,12 +380,14 @@ function Mock.client(fakes)
 	})
 	service("GuiService")
 	service("UserInputService")
-	service("ContentProvider", { PreloadAsync = function() end })
+	service("SoundService")
+	service("ContentProvider", {
+		PreloadAsync = function(_, list)
+			client.preloaded = list
+		end,
+	})
 	service("ContextActionService", {
 		BindAction = function(_, name, callback)
-			client.binds[name] = callback
-		end,
-		BindActionAtPriority = function(_, name, callback)
 			client.binds[name] = callback
 		end,
 		UnbindAction = function(_, name)
@@ -505,17 +515,21 @@ function Mock.client(fakes)
 	client.plain = client.look
 	client.camera.CFrame = client.look
 	client.drift = 0
+	local function readBack() -- the default controls, the default camera and the physics must all find the player's own frame
+		client.drift = math.max(client.drift, (client.camera.CFrame.Position - client.plain.Position).Magnitude,
+			(client.camera.CFrame.LookVector - client.plain.LookVector).Magnitude, math.abs(client.camera.FieldOfView - 70))
+	end
 	function client.frame(dt)
 		client.now += dt
 		local steps = {}
 		for _, entry in client.bound do
 			table.insert(steps, entry)
 		end
+		table.insert(steps, { priority = 100, callback = readBack })
 		table.insert(steps, {
 			priority = 200,
-			callback = function() -- like the default camera, it reads the last frame back before writing
-				client.drift = math.max(client.drift, (client.camera.CFrame.Position - client.plain.Position).Magnitude,
-					(client.camera.CFrame.LookVector - client.plain.LookVector).Magnitude, math.abs(client.camera.FieldOfView - 70))
+			callback = function()
+				readBack()
 				client.plain = client.look
 				client.camera.CFrame = client.look
 				client.camera.Focus = client.focus
@@ -528,7 +542,18 @@ function Mock.client(fakes)
 			entry.callback(dt)
 		end
 		state[run].events.PreRender:Fire(dt)
-		state[run].events.Heartbeat:Fire(dt)
+		state[run].events.PreSimulation:Fire(dt)
+		readBack()
+		state[run].events.PostSimulation:Fire(dt)
+	end
+
+	-- An animation that plays, like those of the default Animate script.
+	function client.track(speed)
+		local track = { IsPlaying = true, Speed = speed }
+		function track:AdjustSpeed(value)
+			self.Speed = value
+		end
+		return track
 	end
 
 	-- An R15 body with an accessory, a face, particles and a light.
@@ -549,6 +574,9 @@ function Mock.client(fakes)
 			ChangeState = function(humanoid, to)
 				state[humanoid].state = to
 			end,
+			Move = function(humanoid, direction)
+				state[humanoid].values.MoveDirection = direction
+			end,
 			UnequipTools = function()
 				for _, child in model:GetChildren() do
 					if child:IsA("Tool") then
@@ -558,6 +586,12 @@ function Mock.client(fakes)
 			end,
 			EquipTool = function(_, tool)
 				tool.Parent = model
+			end,
+		})
+		client.tracks = { client.track(1) }
+		extend(make("Animator", "Animator", model.Humanoid), {
+			GetPlayingAnimationTracks = function()
+				return client.tracks
 			end,
 		})
 		for _, name in { "Head", "UpperTorso", "LowerTorso", "LeftUpperArm", "RightUpperArm" } do

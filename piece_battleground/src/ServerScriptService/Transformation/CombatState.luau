@@ -16,19 +16,22 @@ type Undo = () -> ()
 type Lock = {
 	humanoid: Humanoid,
 	root: BasePart,
-	tokens: { [any]: number }, -- token -> time when it stops holding
-	since: number,
-	limit: number, -- the lock as a whole never lasts longer, even when new tokens keep coming
+	tokens: { [any]: number }, -- token -> time when it stops holding, released or not
+	frame: CFrame, -- the place where the root is kept
 	undo: { Undo },
 }
 type Ragdoll = {
 	humanoid: Humanoid,
 	root: BasePart,
 	until_: number,
+	solid: { [BasePart]: boolean }, -- what collides meanwhile: the limbs, not the root
 	undo: { Undo },
 	anchors: { Undo }, -- undone last: an anchored part cannot change its network owner
 }
 type Limits = { cone: number, low: number, high: number }
+
+local DRIFT = 1 -- studs a locked character may be away from its place before it is put back
+local EDGE = 2 -- studs between the two sides of an edge; less is only a slope or a step
 
 local locks: { [Model]: Lock } = {}
 local ragdolls: { [Model]: Ragdoll } = {}
@@ -57,8 +60,13 @@ local function bodyOf(character: Model): (Humanoid?, BasePart?)
 	return character:FindFirstChildOfClass("Humanoid"), if root and root:IsA("BasePart") then root else nil
 end
 
+-- Alive, in the world, and at a real place. A modified client could give its own body a position that is not a number,
+-- and then no distance is ever too far: such a body can neither transform, nor be locked, nor be thrown.
 local function isPresent(character: Model, humanoid: Humanoid, root: BasePart): boolean
-	return humanoid.Health > 0 and root:IsDescendantOf(character) and character:IsDescendantOf(Workspace)
+	return humanoid.Health > 0
+		and root:IsDescendantOf(character)
+		and character:IsDescendantOf(Workspace)
+		and root.Position.Magnitude < math.huge
 end
 
 -- Writes a property and remembers how to give the old value back. Undone in reverse order.
@@ -110,6 +118,83 @@ local function giveBack(character: Model, root: BasePart)
 	end
 end
 
+-- Places ---------------------------------------------------------------------------------------------------------------
+
+-- From the ground to the middle of the root, standing. The HipHeight of R6 does not count the legs.
+local function standingHeight(humanoid: Humanoid, root: BasePart): number
+	local legs = if humanoid.RigType == Enum.HumanoidRigType.R6 then 2 else 0
+	return humanoid.HipHeight + legs + root.Size.Y / 2
+end
+
+-- Upright, same heading, with the feet on this ground, or at the same height when there is none.
+local function uprightFrame(humanoid: Humanoid, root: BasePart, ground: number?): CFrame
+	local position, look = root.Position, root.CFrame.LookVector
+	if ground then
+		position = Vector3.new(position.X, ground + standingHeight(humanoid, root), position.Z)
+	end
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude < 0.05 then -- lying exactly on the back or on the face
+		local up = root.CFrame.UpVector
+		flat = Vector3.new(up.X, 0, up.Z)
+	end
+	return CFrame.lookAlong(position, if flat.Magnitude > 0.05 then flat.Unit else Vector3.zAxis)
+end
+
+-- Height of the ground at most `reach` studs below the feet: under the middle of the body, or else the edge on which it
+-- stands with one side only.
+local function groundBelow(character: Model, humanoid: Humanoid, root: BasePart, reach: number): number?
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { character }
+	params.RespectCanCollide = true
+	params.IgnoreWater = true
+	local height = standingHeight(humanoid, root)
+	local middle = Workspace:Raycast(root.Position + Vector3.yAxis, Vector3.new(0, -height - reach - 1, 0), params)
+	local ground = if middle then middle.Position.Y else -math.huge
+	if ground < root.Position.Y - height - 0.5 then
+		local foot = Vector3.new(root.Size.X * 0.9, 0.2, root.Size.Z * 0.9) -- a little less, not to scrape a wall
+		local side = Workspace:Blockcast(uprightFrame(humanoid, root, nil), foot, Vector3.new(0, -height - reach, 0), params)
+		if side and side.Position.Y > ground + EDGE then
+			return side.Position.Y
+		end
+	end
+	return if middle then ground else nil
+end
+
+-- Height of the sea at this place, seen from far above: a ray that starts under water does not find the surface.
+local function waterLevel(at: Vector3): number
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = { Workspace.Terrain }
+	local hit = Workspace:Raycast(at + Vector3.new(0, 200, 0), Vector3.new(0, -400, 0), params)
+	return if hit and hit.Material == Enum.Material.Water then hit.Position.Y else -math.huge
+end
+
+local function moveRoot(character: Model, root: BasePart, frame: CFrame)
+	character:PivotTo(frame * root.CFrame:ToObjectSpace(character:GetPivot()))
+end
+
+-- Brings a jumping character down to the ground at most `reach` studs below the feet, so that it is not frozen in the
+-- middle of the air. A swimmer stays where he is. Returns false for somebody higher than that, above ground or sea.
+function CombatState.land(character: Model, reach: number): boolean
+	local humanoid, root = bodyOf(character)
+	if not humanoid or not root or not isPresent(character, humanoid, root) then
+		return false
+	end
+	local feet, water = root.Position.Y - standingHeight(humanoid, root), waterLevel(root.Position)
+	if water > feet then
+		return true
+	end
+	local ground = groundBelow(character, humanoid, root, reach)
+	if not ground or ground < water then
+		return false
+	end
+	if math.abs(ground - feet) > 0.5 then
+		moveRoot(character, root, uprightFrame(humanoid, root, ground))
+	end
+	return true
+end
+
 -- Immobilization ---------------------------------------------------------------------------------------------------
 
 local function unlock(character: Model, lock: Lock)
@@ -129,7 +214,6 @@ function CombatState.immobilize(character: Model, token: any, maxTime: number): 
 	local current = locks[character]
 	if current then
 		current.tokens[token] = now + maxTime
-		current.limit = math.max(current.limit, maxTime)
 		return true
 	end
 	CombatState.standUp(character)
@@ -138,8 +222,7 @@ function CombatState.immobilize(character: Model, token: any, maxTime: number): 
 		humanoid = humanoid,
 		root = root,
 		tokens = { [token] = now + maxTime },
-		since = now,
-		limit = maxTime,
+		frame = root.CFrame,
 		undo = undo,
 	}
 	if humanoid.SeatPart then
@@ -170,14 +253,21 @@ function CombatState.release(character: Model, token: any)
 	end
 end
 
+-- Every token lets go at once.
+function CombatState.free(character: Model)
+	local lock = locks[character]
+	if lock then
+		unlock(character, lock)
+	end
+end
+
 function CombatState.isHeldBy(character: Model, token: any): boolean
 	local lock = locks[character]
 	return lock ~= nil and lock.tokens[token] ~= nil
 end
 
 local function stepLock(character: Model, lock: Lock, now: number)
-	local over = now - lock.since >= lock.limit
-	if over or not isPresent(character, lock.humanoid, lock.root) then
+	if not isPresent(character, lock.humanoid, lock.root) then
 		unlock(character, lock)
 		return
 	end
@@ -186,8 +276,16 @@ local function stepLock(character: Model, lock: Lock, now: number)
 			CombatState.release(character, token)
 		end
 	end
-	if locks[character] and character:FindFirstChildOfClass("Tool") then
+	if not locks[character] then
+		return
+	end
+	if character:FindFirstChildOfClass("Tool") then
 		lock.humanoid:UnequipTools() -- a client can still ask to hold a tool
+	end
+	-- Moved all the same: by the script that brings lost swimmers back to a spawn, or by the last message of a client
+	-- that did not know yet that it no longer owns the body.
+	if (lock.root.Position - lock.frame.Position).Magnitude > DRIFT then
+		moveRoot(character, lock.root, lock.frame)
 	end
 end
 
@@ -250,7 +348,8 @@ local function newSocket(joint: Joint, made: { Instance })
 end
 
 -- Parts joined by a socket collide with each other, unlike parts joined by a motor: neighbours, and neighbours of
--- neighbours (thigh and thigh, hip and ribs), must not. The root does not collide at all.
+-- neighbours (thigh and thigh, hip and ribs), must not. Nor must the root, which fills the torso: it does not collide
+-- during the ragdoll, but the humanoid makes it solid again for an instant (see keepSolid).
 local function separate(joints: { Joint }, root: BasePart, made: { Instance })
 	local around: { [BasePart]: { BasePart } } = {}
 	local function link(a: BasePart, b: BasePart)
@@ -258,9 +357,6 @@ local function separate(joints: { Joint }, root: BasePart, made: { Instance })
 		table.insert(around[a], b)
 	end
 	local function ignore(a: BasePart, b: BasePart)
-		if a == root or b == root then
-			return
-		end
 		local pair = Instance.new("NoCollisionConstraint")
 		pair.Name = "RagdollNoCollision"
 		pair.Part0, pair.Part1 = a, b
@@ -270,12 +366,19 @@ local function separate(joints: { Joint }, root: BasePart, made: { Instance })
 	for _, joint in joints do
 		link(joint.part0, joint.part1)
 		link(joint.part1, joint.part0)
-		ignore(joint.part0, joint.part1)
+		if joint.part0 ~= root and joint.part1 ~= root then
+			ignore(joint.part0, joint.part1)
+		end
 	end
-	for _, parts in around do
+	for part, parts in around do
+		if part ~= root then
+			ignore(root, part)
+		end
 		for i = 1, #parts - 1 do
 			for k = i + 1, #parts do
-				ignore(parts[i], parts[k])
+				if parts[i] ~= root and parts[k] ~= root then
+					ignore(parts[i], parts[k])
+				end
 			end
 		end
 	end
@@ -299,14 +402,13 @@ local function ownSocket(character: Model, joint: Joint): BallSocketConstraint?
 	return nil
 end
 
-local function loosen(character: Model, root: BasePart, undo: { Undo })
+local function loosen(character: Model, root: BasePart, joints: { Joint }, undo: { Undo })
 	local made: { Instance } = {}
 	table.insert(undo, function() -- runs once the joints hold again
 		for _, item in made do
 			item:Destroy()
 		end
 	end)
-	local joints = jointsOf(character)
 	for _, joint in joints do
 		-- The root follows the hips, so it stays a true position for hitboxes. The neck stays stiff: a humanoid
 		-- without its neck joint dies.
@@ -326,6 +428,16 @@ local function loosen(character: Model, root: BasePart, undo: { Undo })
 	separate(joints, root, made)
 end
 
+-- The humanoid writes the collisions of its parts (head and torso only) each time it enters a state, so also when it
+-- notices PlatformStand, one step after ragdoll(): without this the limbs would sink into the ground.
+local function keepSolid(ragdoll: Ragdoll)
+	for part, isSolid in ragdoll.solid do
+		if part.CanCollide ~= isSolid then
+			part.CanCollide = isSolid
+		end
+	end
+end
+
 local function throw(character: Model, root: BasePart, velocity: Vector3)
 	for _, part in bodyParts(character) do
 		part.AssemblyLinearVelocity = velocity
@@ -333,55 +445,6 @@ local function throw(character: Model, root: BasePart, velocity: Vector3)
 	local flat = Vector3.new(velocity.X, 0, velocity.Z)
 	if flat.Magnitude > 0.1 then
 		root.AssemblyAngularVelocity = Vector3.yAxis:Cross(flat.Unit) * Config.Ragdoll.Tumble
-	end
-end
-
--- Where the character stands: upright, same heading, feet on the ground if there is some at most `reach` studs below
--- the feet. Second result: how far the root has to move.
-local function standingFrame(character: Model, humanoid: Humanoid, root: BasePart, reach: number): (CFrame, number)
-	local position, look = root.Position, root.CFrame.LookVector
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { character }
-	params.RespectCanCollide = true
-	params.IgnoreWater = true
-	local legs = if humanoid.RigType == Enum.HumanoidRigType.R6 then 2 else 0 -- R6: HipHeight does not count the legs
-	local height = humanoid.HipHeight + legs + root.Size.Y / 2
-	local hit = Workspace:Raycast(position + Vector3.new(0, 1, 0), Vector3.new(0, -height - 1 - reach, 0), params)
-	if hit then
-		position = Vector3.new(position.X, hit.Position.Y + height, position.Z)
-	end
-	local flat = Vector3.new(look.X, 0, look.Z)
-	if flat.Magnitude < 0.05 then -- lying exactly on the back or on the face
-		local up = root.CFrame.UpVector
-		flat = Vector3.new(up.X, 0, up.Z)
-	end
-	local frame = CFrame.lookAlong(position, if flat.Magnitude > 0.05 then flat.Unit else Vector3.zAxis)
-	return frame, (position - root.Position).Magnitude
-end
-
-local function moveRoot(character: Model, root: BasePart, frame: CFrame)
-	character:PivotTo(frame * root.CFrame:ToObjectSpace(character:GetPivot()))
-end
-
--- Brings a jumping character down to the ground just below, so that it is not frozen in the middle of the air.
--- A swimmer stays where he is: the ground below him is the bottom of the sea.
-function CombatState.land(character: Model, reach: number)
-	local humanoid, root = bodyOf(character)
-	if not humanoid or not root then
-		return
-	end
-	local frame, distance = standingFrame(character, humanoid, root, reach)
-	if distance < 0.5 then
-		return
-	end
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = { character }
-	local above = root.Position + Vector3.new(0, 30, 0)
-	local hit = Workspace:Raycast(above, frame.Position - above, params)
-	if not hit or hit.Material ~= Enum.Material.Water then
-		moveRoot(character, root, frame)
 	end
 end
 
@@ -394,7 +457,10 @@ function CombatState.standUp(character: Model)
 	ragdolls[character] = nil
 	local humanoid, root = ragdoll.humanoid, ragdoll.root
 	local isStanding = isPresent(character, humanoid, root)
-	local frame = if isStanding then standingFrame(character, humanoid, root, 0) else nil
+	local frame: CFrame? = nil
+	if isStanding then
+		frame = uprightFrame(humanoid, root, groundBelow(character, humanoid, root, 0))
+	end
 	undoAll(ragdoll.undo)
 	character:SetAttribute(Config.Attributes.Ragdolled, nil)
 	if frame then
@@ -426,18 +492,26 @@ function CombatState.ragdoll(character: Model, seconds: number, velocity: Vector
 	else
 		local undo: { Undo } = {}
 		local anchors: { Undo } = {}
-		ragdolls[character] = { humanoid = humanoid, root = root, until_ = until_, undo = undo, anchors = anchors }
+		local solid: { [BasePart]: boolean } = {}
+		ragdolls[character] = { humanoid = humanoid, root = root, until_ = until_, solid = solid, undo = undo, anchors = anchors }
 		if humanoid.SeatPart then
 			humanoid.Sit = false
 		end
 		humanoid:UnequipTools()
 		change(undo, humanoid, "PlatformStand", true)
 		change(undo, humanoid, "AutoRotate", false)
-		for _, part in bodyParts(character) do
-			change(anchors, part, "Anchored", false)
-			change(undo, part, "CanCollide", part ~= root)
+		-- Only what a joint moves is solid: the root and the invisible boxes that the avatar settings may add are not.
+		local joints = jointsOf(character)
+		for _, joint in joints do
+			solid[joint.part0], solid[joint.part1] = true, true
 		end
-		loosen(character, root, undo)
+		solid[root] = false
+		for _, part in bodyParts(character) do
+			solid[part] = solid[part] == true
+			change(anchors, part, "Anchored", false)
+			change(undo, part, "CanCollide", solid[part])
+		end
+		loosen(character, root, joints, undo)
 		for _, part in bodyParts(character) do
 			setOwner(part, nil)
 		end
@@ -470,10 +544,7 @@ end
 
 -- Frees everything this character is in, for a character that is about to disappear.
 function CombatState.forget(character: Model)
-	local lock = locks[character]
-	if lock then
-		unlock(character, lock)
-	end
+	CombatState.free(character)
 	CombatState.standUp(character)
 end
 
@@ -484,6 +555,8 @@ function CombatState.step(now: number)
 	for character, ragdoll in ragdolls do
 		if now >= ragdoll.until_ or not isPresent(character, ragdoll.humanoid, ragdoll.root) then
 			CombatState.standUp(character)
+		else
+			keepSolid(ragdoll)
 		end
 	end
 end

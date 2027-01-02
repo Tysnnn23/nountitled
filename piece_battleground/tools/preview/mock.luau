@@ -1,20 +1,58 @@
 -- A tiny stand-in for the parts of the Roblox API that the body of the fighter uses, so that the real files run in lune.
--- mock.load(folder) gives the modules; mock.fighter(skeleton, options) builds the model as the importer could deliver it.
+-- mock.load(folder, more) gives the modules, with `more` in their globals; mock.fighter(skeleton, options) builds the model as the importer could deliver it.
+-- The rule that matters most is the one of Roblox: a mesh follows the bones it holds, or those of the parts it is joined to. mock.frozen
+-- lists the meshes that follow nothing.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
 local Vector3, CFrame = roblox.Vector3, roblox.CFrame
 
-local mock = { Vector3 = Vector3, CFrame = CFrame, warnings = {} }
+local mock = { Vector3 = Vector3, CFrame = CFrame, warnings = {}, locked = {} } -- locked: properties that nobody may write
 
 local KINDS = { -- class -> what it also is
 	MeshPart = { "BasePart", "PVInstance" }, Part = { "BasePart", "PVInstance" }, Model = { "PVInstance" }, Bone = { "Attachment" },
-	Motor6D = { "JointInstance" }, Weld = { "JointInstance" }, AnimationConstraint = { "Constraint" },
+	Folder = {}, SurfaceAppearance = {}, Motor6D = { "JointInstance" }, Weld = { "JointInstance" }, AnimationConstraint = { "Constraint" }, Script = { "LuaSourceContainer" },
+}
+local BORN = { -- class -> what a new one holds
+	Bone = { CFrame = CFrame.new(), Transform = CFrame.new() },
+	Weld = { C0 = CFrame.new(), C1 = CFrame.new() },
+	Motor6D = { C0 = CFrame.new(), C1 = CFrame.new(), Transform = CFrame.new() },
+	MeshPart = { CFrame = CFrame.new(), Size = Vector3.new(1, 1, 1), Transparency = 0, LocalTransparencyModifier = 0, Anchored = false, DoubleSided = false, MeshContent = roblox.Content.none, TextureContent = roblox.Content.none },
+	SurfaceAppearance = { ColorMapContent = roblox.Content.none },
+	Part = { CFrame = CFrame.new(), Size = Vector3.new(2, 1, 4), Transparency = 0, LocalTransparencyModifier = 0, Anchored = false },
 }
 local Instance = {}
+local function inWorld(item): boolean
+	local top = item
+	while rawget(top, "_parent") do
+		top = rawget(top, "_parent")
+	end
+	return top == mock.workspace
+end
+-- Moving a part moves what is joined to it, once it is in the world. Two anchored parts are never joined.
+local function carry(part, seen)
+	seen[part] = true
+	for _, joint in rawget(part, "_joints") or {} do
+		local first, second = joint.Part0, joint.Part1
+		local other = if first == part then second else first
+		if inWorld(joint) and other and not seen[other] and inWorld(other) and not (first.Anchored and second.Anchored) then
+			local place = joint.C0 * (rawget(joint, "Transform") or CFrame.new()) * joint.C1:Inverse()
+			rawset(other, "CFrame", part.CFrame * (if first == part then place else place:Inverse()))
+			carry(other, seen)
+		end
+	end
+end
 local meta = {
 	__index = function(self, key)
+		if key == "Parent" then
+			return rawget(self, "_parent")
+		elseif key == "Position" and rawget(self, "CFrame") then
+			return self.CFrame.Position
+		elseif key == "WorldCFrame" then -- without the Transform, as in the engine
+			local parent = self.Parent
+			return (if parent:IsA("Bone") then parent.WorldCFrame elseif parent:IsA("BasePart") then parent.CFrame else CFrame.new()) * self.CFrame
+		end
 		return Instance[key] or rawget(self, "_children") and Instance.FindFirstChild(self, key)
 	end,
 	__newindex = function(self, key, value)
@@ -27,26 +65,24 @@ local meta = {
 			if value then
 				table.insert(value._children, self)
 			end
-		else
-			rawset(self, key, value)
+			return
+		elseif mock.locked[key] then
+			error(`The current thread cannot write '{key}' (lacking capability Plugin)`, 2)
+		end
+		rawset(self, key, value)
+		if key == "CFrame" and rawget(self, "_joints") and inWorld(self) then
+			carry(self, {})
+		elseif (key == "Part0" or key == "Part1") and value then
+			rawset(value, "_joints", rawget(value, "_joints") or {})
+			table.insert(rawget(value, "_joints"), self)
 		end
 	end,
 }
-local readParent = meta.__index
-meta.__index = function(self, key)
-	if key == "Parent" then
-		return rawget(self, "_parent")
-	elseif key == "Position" and rawget(self, "CFrame") then
-		return self.CFrame.Position
-	end
-	return readParent(self, key)
-end
 
 function mock.new(class: string, props)
 	local self = setmetatable({ ClassName = class, Name = class, _children = {}, _attributes = {} }, meta)
-	if class == "Bone" then
-		rawset(self, "CFrame", CFrame.new())
-		rawset(self, "Transform", CFrame.new())
+	for key, value in BORN[class] or {} do
+		rawset(self, key, value)
 	end
 	for key, value in props or {} do
 		self[key] = value
@@ -86,6 +122,21 @@ function Instance.FindFirstChildOfClass(self, class)
 	end
 	return nil
 end
+function Instance.FindFirstChildWhichIsA(self, class, deep)
+	for _, child in if deep then self:GetDescendants() else self._children do
+		if child:IsA(class) then
+			return child
+		end
+	end
+	return nil
+end
+function Instance.FindFirstAncestorWhichIsA(self, class)
+	local parent = self.Parent
+	while parent and not parent:IsA(class) do
+		parent = parent.Parent
+	end
+	return parent
+end
 function Instance.Destroy(self)
 	for _, child in self:GetChildren() do
 		child:Destroy()
@@ -98,7 +149,7 @@ function Instance.Clone(self)
 	local function copy(item, parent)
 		local twin = setmetatable({ _children = {}, _attributes = table.clone(item._attributes) }, meta)
 		for key, value in item do
-			if key ~= "_children" and key ~= "_parent" and key ~= "_attributes" then
+			if key ~= "_children" and key ~= "_parent" and key ~= "_attributes" and key ~= "_joints" then
 				rawset(twin, key, value)
 			end
 		end
@@ -111,7 +162,16 @@ function Instance.Clone(self)
 		end
 		return twin
 	end
-	return copy(self, nil)
+	local twin = copy(self, nil)
+	for _, item in map do -- a joint between two copied parts links the copies
+		for _, key in { "Part0", "Part1" } do
+			local part = rawget(item, key)
+			if part then
+				item[key] = map[part] or part
+			end
+		end
+	end
+	return twin
 end
 function Instance.GetAttribute(self, name)
 	return self._attributes[name]
@@ -123,7 +183,7 @@ function Instance.GetScale(self)
 	return rawget(self, "_scale") or 1
 end
 mock.scaled = 0
-function Instance.ScaleTo(self, scale) -- as the engine does: sizes, places around the pivot, places of the bones
+function Instance.ScaleTo(self, scale) -- as the engine does: sizes, places around the pivot, joints, places of the bones
 	local k = scale / self:GetScale()
 	rawset(self, "_scale", scale)
 	mock.scaled += 1
@@ -131,19 +191,19 @@ function Instance.ScaleTo(self, scale) -- as the engine does: sizes, places arou
 	for _, item in self:GetDescendants() do
 		if item:IsA("BasePart") then
 			pivot = pivot or item.CFrame.Position
-			item.CFrame = item.CFrame.Rotation + (pivot + (item.CFrame.Position - pivot) * k)
+			rawset(item, "CFrame", item.CFrame.Rotation + (pivot + (item.CFrame.Position - pivot) * k))
+			item.Size *= k
+		elseif item:IsA("JointInstance") then
+			item.C0 = item.C0.Rotation + item.C0.Position * k
+			item.C1 = item.C1.Rotation + item.C1.Position * k
 		elseif item:IsA("Bone") then
 			item.CFrame = item.CFrame.Rotation + item.CFrame.Position * k
 		end
 	end
 end
-function Instance.BulkMoveTo(_, parts, frames)
-	for i, part in parts do
-		part.CFrame = frames[i]
-	end
-end
 
 mock.workspace = mock.new("Workspace", { Name = "Workspace", CurrentCamera = mock.new("Camera", { CFrame = CFrame.new(0, 5, 20) }) })
+mock.storage = mock.new("ReplicatedStorage", { Name = "ReplicatedStorage" })
 mock.now = 0
 mock.workspace.GetServerTimeNow = function()
 	return mock.now
@@ -164,11 +224,11 @@ local function signal()
 		end,
 	}
 end
-mock.run = { PreSimulation = signal(), PreRender = signal(), Heartbeat = signal() }
+mock.run = { PreSimulation = signal(), PreRender = signal(), Heartbeat = signal(), IsRunning = function() return false end }
 
-function mock.load(folder: string)
+function mock.load(folder: string, more)
 	local loaded = {}
-	local services = { Workspace = mock.workspace, RunService = mock.run }
+	local services = { Workspace = mock.workspace, RunService = mock.run, ReplicatedStorage = mock.storage, ChangeHistoryService = {} }
 	local env
 	local function module(name: string)
 		if loaded[name] == nil then
@@ -179,23 +239,28 @@ function mock.load(folder: string)
 		return loaded[name]
 	end
 	env = {
-		Vector3 = Vector3, CFrame = CFrame, Enum = roblox.Enum, workspace = mock.workspace, require = module,
+		Vector3 = Vector3, CFrame = CFrame, Color3 = roblox.Color3, Enum = roblox.Enum, Instance = { new = mock.new }, workspace = mock.workspace, require = module,
 		game = { GetService = function(_, name) return services[name] end },
 		warn = function(...) table.insert(mock.warnings, table.concat({ ... }, " ")) end,
 	}
+	for key, value in more or {} do
+		env[key] = value
+	end
 	return module
 end
 
-mock.MESHES = { "Body_Torso", "Head", "Eyes", "Teeth", "Tongue", "Hair", "Arm_R_Transformed", "Arm_L_Transformed", "Leg_R_Transformed", "Leg_L_Transformed", "Jacket", "Sash", "Shorts", "Fur_Cuffs", "Rope_Necklace", "Straw_Hat", "Straw_Hat_Band", "Ink_Body", "Ink_Limbs", "Ink_Clothes", "Arm_R_Bare", "Arm_L_Bare", "Leg_R_Bare", "Leg_L_Bare", "Torso_Bare" }
+mock.MESHES = { "Body_Torso", "Face", "Eyes", "Teeth", "Tongue", "Hair", "Arm_R_Transformed", "Arm_L_Transformed", "Leg_R_Transformed", "Leg_L_Transformed", "Jacket", "Sash", "Shorts", "Fur_Cuffs", "Rope_Necklace", "Straw_Hat", "Straw_Hat_Band", "Ink_Body", "Ink_Limbs", "Ink_Clothes", "Arm_R_Bare", "Arm_L_Bare", "Leg_R_Bare", "Leg_L_Bare", "Torso_Bare" }
 
--- options: turn (CFrame: where the importer puts the model), scale, axes (name -> rest rotation of the bone), each (one set of bones per mesh), without (meshes left out), joints
+-- options: turn (CFrame: where the importer puts the model), scale, axes (name -> rest rotation of the bone), without (meshes left out),
+-- bones: "root" (one set for all, in a RootPart that replaces the first bone, as reported for files with several meshes), "each" (one set
+-- per mesh) or "first" (one set for all, in the first mesh). The meshes are always joined to the part that came first, by Motor6Ds.
 -- Returns the model and `bind`, which turns a dump of the bones into the matrices that move the vertices of the file.
 function mock.fighter(path: string, options)
 	local o = options or {}
 	local data = serde.decode("json", fs.readFile(path))
-	local turn, scale = o.turn or CFrame.new(), o.scale or 1
+	local turn, scale, bones = o.turn or CFrame.new(), o.scale or 1, o.bones or "root"
 	local axes = o.axes or function() return CFrame.new() end
-	local model = mock.new("Model", { Name = "Fighter" })
+	local model = mock.new("Model", { Name = "fighter_rig" })
 	local world = {} -- rest frame of each bone at the import
 	for name, bone in data.bones do -- file: x left, y up, z forward; we look along -Z
 		world[name] = turn * (axes(name) + Vector3.new(-bone.head[1], bone.head[2], -bone.head[3]) * scale)
@@ -214,29 +279,73 @@ function mock.fighter(path: string, options)
 	for name in data.bones do table.insert(names, name) end
 	table.sort(names)
 	for _, name in names do visit(name) end
-	for i, name in mock.MESHES do
-		if not (o.without and table.find(o.without, name)) then
-			local part = mock.new("MeshPart", { Name = name, Transparency = 0, CFrame = turn * CFrame.new(0.1 * i * scale, 3 * scale, 0) * CFrame.Angles(0, 0.2 * i, 0), Size = Vector3.new(1, 1, 1), Parent = model })
-			if o.joints and i > 1 then
-				mock.new("WeldConstraint", { Parent = part })
-			end
-			if i == 1 or o.each then
-				local made = {}
-				for _, bone in order do
-					local parent = data.bones[bone].parent
-					made[bone] = mock.new("Bone", { Name = bone, CFrame = (if parent then world[parent] else part.CFrame):Inverse() * world[bone], Parent = if parent then made[parent] else part })
-				end
+	local function fill(part)
+		local made = {}
+		for _, bone in order do
+			local parent = data.bones[bone].parent
+			if bones ~= "root" or parent then
+				local holder = made[parent] or part
+				made[bone] = mock.new("Bone", { Name = bone, CFrame = (if holder == part then part.CFrame else world[parent]):Inverse() * world[bone], Parent = holder })
 			end
 		end
 	end
-	if o.joints then
-		mock.new("AnimationController", { Parent = model })
+	local first
+	local function add(part)
+		if first then
+			mock.new("Motor6D", { Name = part.Name, C0 = first.CFrame:Inverse() * part.CFrame, Part0 = first, Part1 = part, Parent = part })
+		end
+		if bones == "each" and part.ClassName == "MeshPart" or not first then
+			fill(part)
+		end
+		first = first or part
 	end
+	if bones == "root" then
+		add(mock.new("Part", { Name = "RootPart", CFrame = turn, Size = Vector3.new(2, 2, 1), Parent = model }))
+	end
+	for i, name in mock.MESHES do
+		if not (o.without and table.find(o.without, name)) then
+			local place, size = turn * CFrame.new(0.1 * i * scale, 3 * scale, 0) * CFrame.Angles(0, 0.2 * i, 0), Vector3.one
+			if name == "Ink_Body" then -- it wraps the whole body: the real box of the file
+				local low, high = data.min, data.max
+				place = turn * CFrame.new(-(low[1] + high[1]) / 2 * scale, (low[2] + high[2]) / 2 * scale, -(low[3] + high[3]) / 2 * scale)
+				size = Vector3.new(table.unpack(data.size))
+			end
+			add(mock.new("MeshPart", { Name = name, CFrame = place, Size = size * scale, HasSkinnedMesh = true, Parent = model }))
+		end
+	end
+	mock.new("Animator", { Parent = mock.new("AnimationController", { Parent = model }) })
 	local bind = {}
 	for name, rest in world do
 		bind[name] = rest:Inverse() * turn
 	end
 	return model, { bind = bind, scale = scale, order = order }
+end
+
+-- The meshes that would stay in their rest pose: no bone inside, and no link to a part that holds some. Official rule of the skinning:
+-- bones "found as children of that part, or children of other parts in the same Model that are connected to the part directly or
+-- indirectly" by joints; and a joint between two anchored parts is not active.
+function mock.frozen(model): { string }
+	local frozen = {}
+	local function search(part, seen): boolean
+		seen[part] = true
+		if part:FindFirstChildOfClass("Bone") then
+			return true
+		end
+		for _, joint in rawget(part, "_joints") or {} do
+			local other = if joint.Part0 == part then joint.Part1 else joint.Part0
+			if other and not seen[other] and inWorld(joint) and inWorld(other) and not (part.Anchored and other.Anchored)
+				and other:FindFirstAncestorWhichIsA("Model") == part:FindFirstAncestorWhichIsA("Model") and search(other, seen) then
+				return true
+			end
+		end
+		return false
+	end
+	for _, part in model:GetDescendants() do
+		if part.ClassName == "MeshPart" and not search(part, {}) then
+			table.insert(frozen, part.Name)
+		end
+	end
+	return frozen
 end
 
 function mock.character(at, hip)

@@ -38,7 +38,7 @@ def stroke(x, y, path, width, start=0., end=1., aspect=1.):
     if keep.sum() < 2: return out
     p = path[keep]; w = np.asarray(width((u[keep] - start) / max(end - start, 1e-6)), float); k = np.array([1, aspect])
     for i in range(len(p) - 1):
-        a, b = p[i] * k, p[i + 1] * k; d = b - a; m = max(w[i], w[i + 1]) + .02
+        a, b = p[i] * k, p[i + 1] * k; d = b - a; m = max(w[i], w[i + 1]) + .05
         x0, x1, y0, y1 = min(a[0], b[0]) - m, max(a[0], b[0]) + m, min(a[1], b[1]) - m, max(a[1], b[1]) + m
         col = np.where((x[0] >= x0) & (x[0] <= x1))[0]; row = np.where((y[:, 0] * aspect >= y0) & (y[:, 0] * aspect <= y1))[0]
         if not len(col) or not len(row): continue

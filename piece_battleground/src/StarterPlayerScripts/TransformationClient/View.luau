@@ -1,6 +1,7 @@
 --!strict
 -- Everything one transformed player shows on this client: the posed avatar (0-1 s), the fighter's body, the effects,
--- the sound, the hidden avatar. One object, one Destroy: it can stop at any moment and the avatar is always given back.
+-- the sound, the hidden avatar and its name. One object, one Destroy: it can stop at any moment and the avatar is
+-- always given back.
 -- A failure in the body or in the effects is contained here: the rest goes on, and without a body the avatar is shown.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -13,6 +14,7 @@ local Timeline = require(Shared.Timeline)
 local AvatarVisibility = require(script.Parent.AvatarVisibility)
 local Fx = require(script.Parent.Fx)
 local Motion = require(script.Parent.Motion)
+local NameTag = require(script.Parent.NameTag)
 local Sounds = require(script.Parent.Sounds)
 local World = require(script.Parent.World)
 
@@ -38,6 +40,7 @@ type Fields = {
 	isFxFinal: boolean,
 	alpha: number,
 	avatar: AvatarVisibility.AvatarVisibility?,
+	tag: NameTag.NameTag?, -- for the others only: nobody sees his own name
 	sound: Sounds.Playing?,
 	filter: Motion.Filter,
 }
@@ -87,6 +90,7 @@ function View.new(subject: Subject, quality: number, t: number): View
 		isFxFinal = false,
 		alpha = 1,
 		avatar = nil,
+		tag = nil,
 		sound = nil,
 		filter = Motion.new(),
 	} :: Fields, View)
@@ -143,11 +147,22 @@ function View.DropPose(self: View)
 	end
 end
 
+function View.HideAvatar(self: View)
+	local subject = self.subject
+	self.avatar = AvatarVisibility.hide(subject.character, subject.isLocal)
+	if not subject.isLocal then
+		self.tag = NameTag.new(subject.player, subject.humanoid, subject.root)
+	end
+end
+
 function View.ShowAvatar(self: View)
-	local avatar = self.avatar
-	self.avatar = nil
+	local avatar, tag = self.avatar, self.tag
+	self.avatar, self.tag = nil, nil
 	if avatar then
 		avatar:Restore()
+	end
+	if tag then
+		tag:Destroy()
 	end
 end
 
@@ -211,8 +226,8 @@ end
 function View.Motion(self: View, dt: number): Motion.Motion
 	local root, humanoid = self.subject.root, self.subject.humanoid
 	local velocity = root.CFrame:VectorToObjectSpace(root.AssemblyLinearVelocity)
-	local onGround = World.hasGround(root.Position, World.legLength(humanoid, root) + 0.7)
-	return Motion.step(self.filter, velocity, onGround, dt)
+	local isHeld = World.holds(root, World.legLength(humanoid, root) + 0.7)
+	return Motion.step(self.filter, velocity, isHeld, dt)
 end
 
 local function animate(self: View, rig: Rig.Rig, t: number, dt: number)
@@ -285,9 +300,12 @@ function View.UpdateBody(self: View, t: number, dt: number, zoom: number)
 	end
 	local avatar = self.avatar
 	if not avatar then
-		self.avatar = AvatarVisibility.hide(self.subject.character, self.subject.isLocal)
+		self:HideAvatar()
 	elseif self.subject.isLocal then
 		avatar:Refresh()
+	end
+	if self.tag then
+		self.tag:Update(rig:Point("Head").Position)
 	end
 end
 

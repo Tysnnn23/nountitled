@@ -2,6 +2,7 @@
 -- What the fighter does, without knowing how: every pose is a small set of readable parameters, which Rig.luau turns into bones.
 -- Space: right +X, up +Y, forward -Z, origin on the ground under the player, one unit = one stud at the final size.
 -- Angles in degrees: (lean forward, turn to the left, tilt to the right). Limbs are directions, feet are places on the ground.
+local Config = require(script.Parent.Config)
 local Timeline = require(script.Parent.Timeline)
 
 local Poses = {}
@@ -51,8 +52,8 @@ local STANCE: Pose = {
 	Hips = v(8, -6, 2),
 	Chest = v(10, 10, 4),
 	Head = v(4, -4, 3),
-	RArm = v(0.72, -0.12, -0.62),
-	RFore = v(0.05, 0.02, -1),
+	RArm = v(0.74, -0.24, -0.58),
+	RFore = v(0.1, -0.12, -1),
 	RTwist = v(0, 0, 0),
 	RShoulder = v(0.1, 0.1, -0.1),
 	LArm = v(-0.84, 0.49, 0.2),
@@ -165,14 +166,14 @@ local NINE = tracks({
 		LFoot = v(-0.95, 0, -0.85), LSole = v(0, 14, 0), LKnee = v(-0.4, 0, -0.9),
 		Torso = v(1, 0, 1), Arms = v(1, 1, 0), Fists = v(1, 1, 0), Legs = v(1, 1, 0), Bite = v(1, 2.1, 0) },
 	-- effort: the whole body folds on the arm while the first air goes in
-	{ 1.35, Root = v(0, 2.95, 0.3), Chest = v(30, 20, -6), Head = v(32, 6, 8), RArm = v(0.7, -0.6, 0.45), RFore = v(0.25, -0.5, -0.8) },
+	{ 1.35, Root = v(0, 2.95, 0.3), Chest = v(30, 20, -6), Head = v(32, 6, 8), RArm = v(0.64, -0.72, 0.3), RFore = v(-0.12, 0.12, -0.98), RShoulder = v(0, 0.2, 0.05) },
 	{ 1.75, Root = v(0, 3, 0.25), Hips = v(12, 6, -2), Chest = v(20, 26, -2), Head = v(20, -2, 10), LArm = v(-0.62, 0.05, -0.8), Bite = v(1, 2.1, 0) },
 	-- lets go, gasps: the air leaves the arm for the chest
-	{ 2.05, Root = v(0, 3.3, 0.15), Hips = v(4, 2, 0), Chest = v(-6, 12, 2), Head = v(-34, 4, -4), RArm = v(0.82, -0.45, 0.3), RFore = v(0.5, -0.75, -0.35),
+	{ 2.05, Root = v(0, 3.3, 0.15), Hips = v(4, 2, 0), Chest = v(-6, 12, 2), Head = v(-34, 4, -4), RArm = v(0.74, -0.6, 0.35), RFore = v(0.3, 0.3, -0.9),
 		LArm = v(-0.86, -0.05, -0.4), LFore = v(0.1, -0.5, -0.86), Bite = v(0, 2.1, 0), LShoulder = v(-0.1, 0.1, 0.1) },
-	{ 2.35, Root = v(0, 3.42, 0.1), Hips = v(-4, 0, 1), Chest = v(-14, 4, 2), Head = v(-26, -4, -2), LArm = v(-0.88, -0.35, 0.1), LFore = v(0, -0.75, -0.66), RShoulder = v(0.1, 0.25, 0.1), Torso = v(1.02, -0.12, 1.06) },
+	{ 2.35, Root = v(0, 3.42, 0.1), Hips = v(-4, 0, 1), Chest = v(-14, 4, 2), Head = v(-26, -4, -2), LArm = v(-0.84, -0.45, 0.15), LFore = v(-0.05, 0.05, -1), RShoulder = v(0.1, 0.25, 0.1), Torso = v(1.02, -0.12, 1.06) },
 	-- then the legs: pushed upwards, feet sliding apart
-	{ 2.7, Root = v(0, 3.3, 0.1), Hips = v(6, -4, 0), Chest = v(4, -6, -3), Head = v(6, -8, 4), RArm = v(0.78, -0.6, 0.1), RFore = v(0.35, -0.72, -0.6), RFoot = v(1.1, 0, 0.75), RSole = v(6, -24, 0), LFoot = v(-1.15, 0, -0.35), LSole = v(0, 22, 0), Torso = v(1, 0, 1) },
+	{ 2.7, Root = v(0, 3.3, 0.1), Hips = v(6, -4, 0), Chest = v(4, -6, -3), Head = v(6, -8, 4), RArm = v(0.72, -0.66, 0.1), RFore = v(0.15, -0.1, -0.98), RFoot = v(1.1, 0, 0.75), RSole = v(6, -24, 0), LFoot = v(-1.15, 0, -0.35), LSole = v(0, 22, 0), Torso = v(1, 0, 1) },
 	-- gathers everything before the coating
 	{ 3.05, Root = v(0, 2.75, 0.3), Hips = v(20, -2, 0), Chest = v(36, 2, 2), Head = v(40, 4, -4), RArm = v(0.5, -0.78, -0.38), RFore = v(-0.5, 0.3, -0.8), LArm = v(-0.42, -0.8, -0.42), LFore = v(0.62, 0.5, -0.6), RShoulder = v(-0.1, 0.1, -0.2), LShoulder = v(0.1, 0.1, -0.1),
 		RKnee = v(0.8, 0, -0.7), LKnee = v(-0.75, 0, -0.75) },
@@ -183,27 +184,29 @@ local NINE = tracks({
 	{ 4.3, Root = v(0, 2.95, 0.05), Hips = v(4, 0, 0), Chest = v(-4, 0, 1), Head = v(-16, 0, 3), RArm = v(0.9, -0.4, 0.15), RFore = v(0.42, -0.72, -0.55), LArm = v(-0.88, -0.45, 0.18), LFore = v(0.12, -0.4, -0.9), Fists = v(1, 1, 0) },
 	{ 4.75, Root = v(0, 2.98, 0.05), Hips = v(4, 0, 0), Chest = v(-2, 3, -1), Head = v(-8, 2, -2), RArm = v(0.88, -0.42, 0.05), LArm = v(-0.88, -0.45, 0.1), RFoot = v(1.05, 0, 0.35), RSole = v(8, -20, 0), LFoot = v(-1.1, 0, -0.1), LSole = v(8, 20, 0) },
 	-- first bounce: down to gather, then up
-	{ 5.1, Root = v(0, 2.3, 0.15), Hips = v(16, 0, 0), Chest = v(22, 0, 0), Head = v(10, 0, 0), RArm = v(0.8, -0.56, 0.2), RFore = v(0.3, -0.7, -0.65), LArm = v(-0.8, -0.5, 0.2), LFore = v(-0.05, -0.6, -0.8), RKnee = v(0.9, 0, -0.7), LKnee = v(-0.95, 0, -0.65) },
-	{ 5.34, Root = v(0, 3.15, 0), Hips = v(2, -2, 2), Chest = v(-4, -4, 4), Head = v(-6, -2, 4), RArm = v(0.86, -0.3, -0.1), RFore = v(0.35, -0.4, -0.85), LArm = v(-0.88, 0.02, 0.15), LFore = v(0.05, -0.4, -0.9) },
-	{ 5.72, Root = v(0, 2.9, 0.05), Hips = v(6, 2, 0), Chest = v(6, 4, 0), Head = v(2, 0, 2), RFoot = v(0.95, 0, 0), RSole = v(26, -14, 0), LFoot = v(-1, 0, 0), LSole = v(26, 18, 0) },
-	{ 5.95, Chest = v(18, 6, -3), Head = v(8, -2, 0) },
-	{ 6.2, Root = v(0, 2.95, 0), Hips = v(4, -4, 2), Chest = v(0, -6, 4), Head = v(-4, 2, -2), RArm = v(0.84, -0.28, -0.25), RFore = v(0.25, -0.25, -0.93), LArm = v(-0.86, 0.2, 0.15), LFore = v(0.25, -0.42, -0.86) },
-	{ 6.44, Hips = v(8, -2, 0), Chest = v(8, 2, 2), Head = v(4, 0, 0) },
-	-- last big one: the right fist is pulled back in the air, and comes forward with the landing
-	{ 6.66, Root = v(0, 2.85, 0.05), Chest = v(16, -8, 2), Head = v(8, 0, 2) },
-	{ 6.98, Root = v(0, 2.95, 0.05), Hips = v(4, -14, 2), Chest = v(2, -28, 6), Head = v(-2, 6, 2), RArm = v(0.86, -0.18, 0.42), RFore = v(0.25, -0.05, -0.96), RShoulder = v(0, 0.1, 0.25), LArm = v(-0.72, 0.28, -0.5), LFore = v(0.5, -0.4, -0.72) },
-	{ 7.14, Chest = v(8, -18, 4), RArm = v(0.84, -0.14, 0.1) },
-	{ 7.28, Root = v(0, 2.9, -0.05), Hips = v(10, 2, 2), Chest = v(14, 22, 2), Head = v(6, -6, 4), RArm = v(0.55, -0.1, -0.84), RFore = v(-0.02, 0.02, -1), RShoulder = v(0.1, 0.1, -0.35), LArm = v(-0.84, 0.52, 0.3), LFore = v(0.42, -0.5, -0.72), RKnee = v(0.9, 0, -0.75), LKnee = v(-0.95, 0, -0.65), RFoot = v(0.85, 0, -0.15), LFoot = v(-0.95, 0, 0.1) },
-	{ 7.5, Root = STANCE.Root, Hips = STANCE.Hips, Chest = STANCE.Chest, Head = STANCE.Head, RArm = STANCE.RArm, RFore = STANCE.RFore, RShoulder = STANCE.RShoulder, LArm = STANCE.LArm, LFore = STANCE.LFore, RSole = STANCE.RSole, LSole = STANCE.LSole },
-	-- gathers for the roar
-	{ 7.7, Chest = v(4, 6, 3), Head = v(0, -2, 2), RArm = v(0.74, -0.1, -0.58), LArm = v(-0.84, 0.46, 0.05) },
-	{ 7.96, Root = v(0, 2.45, 0.2), Hips = v(20, 0, 0), Chest = v(38, 2, 0), Head = v(40, 0, 0), RArm = v(0.55, -0.66, -0.5), RFore = v(-0.66, 0.3, -0.7), LArm = v(-0.5, -0.6, -0.62), LFore = v(0.74, 0.55, -0.4), RShoulder = v(-0.1, 0, -0.2), LShoulder = v(0.15, 0, -0.1), RSole = v(4, -18, 0), LSole = v(4, 20, 0), RFoot = v(1, 0, 0), LFoot = v(-1.05, 0, 0.1), Torso = v(0.97, 0.05, 0.97), Fists = v(0.95, 0.95, 0) },
-	-- the shockwave leaves
-	{ 8.13, Root = v(0, 3.25, -0.1), Hips = v(-6, 0, 0), Chest = v(-20, 0, 0), Head = v(-34, 0, 0), RArm = v(0.93, -0.06, 0.32), RFore = v(0.72, 0.36, -0.55), LArm = v(-0.9, 0.05, 0.35), LFore = v(-0.1, 0.62, -0.72), RShoulder = v(0.15, 0.2, 0.15), LShoulder = v(-0.1, 0.2, 0.15), Torso = v(1.07, -0.1, 1.08), Fists = v(1.08, 1.08, 0), Arms = v(1.04, 1.04, 0) },
-	{ 8.5, Root = v(0, 3.12, -0.05), Hips = v(-4, 2, 1), Chest = v(-15, 3, 2), Head = v(-28, 3, 3), RArm = v(0.94, -0.14, 0.24), RFore = v(0.68, 0.12, -0.66), LArm = v(-0.92, 0, 0.28), LFore = v(-0.08, 0.5, -0.8), Torso = v(1.03, 0, 1.04), Fists = v(1, 1, 0), Arms = v(1, 1, 0) },
-	-- and back to the stance, already bouncing
-	{ 8.74, Root = v(0, 2.7, 0.05), Hips = v(8, 0, 2), Chest = v(12, 6, 2), Head = v(0, 0, 2), RArm = v(0.86, -0.3, -0.1), RFore = v(0.3, -0.1, -0.94), LArm = v(-0.9, 0.25, 0.2), LFore = v(0.3, -0.05, -0.9), RShoulder = v(0.1, 0.1, 0), LShoulder = v(0, 0, 0), RFoot = STANCE.RFoot, LFoot = STANCE.LFoot, RSole = v(20, -14, 0), LSole = v(24, 18, 0), Torso = v(1, 0, 1) },
-	{ 9, Root = STANCE.Root, Hips = STANCE.Hips, Chest = STANCE.Chest, Head = STANCE.Head, RArm = STANCE.RArm, RFore = STANCE.RFore, RShoulder = STANCE.RShoulder, LArm = STANCE.LArm, LFore = STANCE.LFore, RSole = STANCE.RSole, LSole = STANCE.LSole },
+	{ 5.1, Root = v(0, 2.85, 0.12), Hips = v(12, 0, 0), Chest = v(16, 0, 0), Head = v(8, 0, 0), RArm = v(0.8, -0.56, 0.2), RFore = v(0.3, -0.7, -0.65), LArm = v(-0.8, -0.5, 0.2), LFore = v(-0.05, -0.6, -0.8), RKnee = v(0.9, 0, -0.7), LKnee = v(-0.95, 0, -0.65) },
+	{ 5.4, Root = v(0, 2.92, 0), Hips = v(2, -2, 2), Chest = v(-4, -4, 4), Head = v(-6, -2, 4), RArm = v(0.86, -0.3, -0.1), RFore = v(0.35, -0.4, -0.85), LArm = v(-0.88, 0.02, 0.15), LFore = v(0.05, -0.4, -0.9) },
+	{ 5.72, Hips = v(6, 2, 0), Chest = v(4, 4, 0), Head = v(2, 0, 2), RFoot = v(0.95, 0, 0), RSole = v(26, -14, 0), LFoot = v(-1, 0, 0), LSole = v(26, 18, 0) },
+	{ 5.88, Chest = v(12, 6, -3), Head = v(4, -2, 0) },
+	{ 6.2, Hips = v(4, -4, 2), Chest = v(0, -6, 4), Head = v(-4, 2, -2), RArm = v(0.84, -0.28, -0.25), RFore = v(0.25, -0.25, -0.93), LArm = v(-0.86, 0.2, 0.15), LFore = v(0.25, -0.42, -0.86) },
+	{ 6.44, Hips = v(8, -2, 0), Chest = v(4, 2, 2), Head = v(4, 0, 0) },
+	{ 6.6, Chest = v(12, -4, 2), Head = v(4, 0, 2) },
+	-- last big one: both arms open in the air, and come down to the hips with the landing
+	{ 6.96, Root = v(0, 2.92, 0), Hips = v(2, -4, 1), Chest = v(-6, -6, 3), Head = v(-6, 2, 2), RArm = v(0.9, 0.05, 0.22), RFore = v(0.42, 0.1, -0.88), RShoulder = v(0, 0.1, 0.1), LArm = v(-0.84, 0.3, 0.3), LFore = v(-0.05, 0.1, -0.95) },
+	{ 7.16, Hips = v(6, -2, 0), Chest = v(6, -2, 1), Head = v(4, 0, 0), RArm = v(0.88, -0.12, 0.3), LArm = v(-0.82, 0.05, 0.42), RKnee = v(0.9, 0, -0.75), LKnee = v(-0.95, 0, -0.65), RFoot = v(1, 0, 0), LFoot = v(-1.05, 0, 0.1), Torso = v(1, 0, 1), Fists = v(1, 1, 0) },
+	-- the charge: crouched, fists at the hips, elbows drawn back, the chest fills up and the eyes never leave the enemy
+	{ 7.42, Root = v(0, 2.74, 0.15), Hips = v(14, 0, 0), Chest = v(20, 0, 0), Head = v(6, 0, 0), RArm = v(0.68, -0.6, 0.42), RFore = v(0.02, -0.4, -0.92), RShoulder = v(0, 0, 0.05), LArm = v(-0.5, -0.62, 0.6), LFore = v(0.05, -0.2, -0.98), LShoulder = v(0.05, 0, 0.05), RSole = v(12, -16, 0), LSole = v(14, 19, 0) },
+	{ 7.9, Root = v(0, 2.56, 0.22), Hips = v(18, 0, 0), Chest = v(26, 0, 0), Head = v(10, 0, 0), RArm = v(0.66, -0.56, 0.52), RFore = v(0, -0.34, -0.94), RShoulder = v(0, 0.1, 0.15), LArm = v(-0.46, -0.56, 0.7), LFore = v(0.05, -0.16, -0.98), LShoulder = v(0.05, 0.1, 0.1), Torso = v(1.05, -0.06, 1.07) },
+	{ 7.97, Root = v(0, 2.46, 0.25), Chest = v(31, 0, 0), Head = v(18, 0, 0), RArm = v(0.66, -0.54, 0.56), RFore = v(0, -0.36, -0.93), LArm = v(-0.46, -0.54, 0.74), LFore = v(0.05, -0.2, -0.97), RSole = v(4, -18, 0), LSole = v(4, 20, 0), Fists = v(0.96, 0.96, 0) },
+	-- the shockwave leaves: everything opens at once, and holds
+	{ 8.09, Root = v(0, 3.28, -0.25), Hips = v(-12, 0, 0), Chest = v(-28, 0, 0), Head = v(-50, 0, 0), RShoulder = v(0.2, 0.25, 0.2), LShoulder = v(-0.15, 0.25, 0.2), RSole = v(22, -24, 0), LSole = v(24, 26, 0), Torso = v(1.1, -0.16, 1.14), Fists = v(1.14, 1.14, 0), Arms = v(1.08, 1.08, 0), RFoot = v(1.25, 0, 0.05), LFoot = v(-1.3, 0, 0.15) },
+	{ 8.12, RArm = v(0.82, -0.44, 0.46), RFore = v(0.78, 0.4, 0.12), LArm = v(-0.76, -0.46, 0.4), LFore = v(-0.55, 0.74, 0.02) },
+	{ 8.18, Root = v(0, 3.04, -0.2), Chest = v(-24, 0, 0), Head = v(-46, 0, 0), RSole = v(0, -26, 0), LSole = v(0, 28, 0) },
+	{ 8.44, Root = v(0, 3, -0.18), Hips = v(-9, 0, 0), Chest = v(-25, 2, 1), Head = v(-48, 2, 2), RArm = v(0.84, -0.38, 0.5), RFore = v(0.72, 0.54, 0.14), LArm = v(-0.79, -0.4, 0.42), LFore = v(-0.48, 0.82, 0.05), RSole = v(0, -26, 0), LSole = v(0, 28, 0), Torso = v(1.06, -0.08, 1.1), Fists = v(1.06, 1.06, 0), Arms = v(1.04, 1.04, 0) },
+	-- and falls back into the stance with all its weight, the arms a beat later
+	{ 8.6, Root = v(0, 2.8, 0.1), Hips = v(12, 0, 2), Chest = v(18, 4, 2), Head = v(8, 0, 2), RShoulder = v(0.1, 0, 0), LShoulder = v(0, 0, 0), Torso = v(1, 0, 1), Fists = v(1, 1, 0), Arms = v(1, 1, 0) },
+	{ 8.69, RArm = v(0.84, -0.42, -0.1), RFore = v(0.3, -0.35, -0.9), LArm = v(-0.88, 0.05, 0.25), LFore = v(0.15, -0.35, -0.9) },
+	{ 8.9, Root = STANCE.Root, Hips = STANCE.Hips, Chest = STANCE.Chest, Head = STANCE.Head, RArm = STANCE.RArm, RFore = STANCE.RFore, RShoulder = STANCE.RShoulder, LArm = STANCE.LArm, LFore = STANCE.LFore, RSole = STANCE.RSole, LSole = STANCE.LSole, RFoot = STANCE.RFoot, LFoot = STANCE.LFoot },
 })
 
 -- The second before: the same movement on the avatar of the player (distances as shares of its leg length).
@@ -218,64 +221,99 @@ Poses.Avatar = tracks({
 	{ 1, Root = v(0, -0.14, 0.08), Hips = v(14, 8, -2), Chest = v(24, 24, -4), Head = v(27, 2, 6), RArm = v(0.55, -0.72, 0.42), RFore = v(0.2, -0.72, -0.66) },
 })
 
--- Bounces: { leaves the ground, lands, height }.
-local HOPS = { { 5.3, 5.72, 0.75 }, { 6.02, 6.44, 1.05 }, { 6.74, 7.16, 1.15 }, { 7.54, 7.88, 0.4 }, { 8.76, 9, 0.3 } }
+-- ------------------------------------------------------------------ the bounce: a heavy body made of rubber
+-- In the air it obeys its weight; on the ground the legs are a spring that takes the speed of the fall and gives it back.
+local APEX, FALL = 0.46, 2.3 -- share of a flight spent going up; the higher, the more the fall accelerates
+local STRETCH, REACH = 0.36, 0.26 -- how much longer than in the stance the legs are when they push, and when they touch
+local BOTTOM = 0.36 -- share of a contact spent going down
 
-function Poses.beat(t: number): number -- number of landings so far
-	local count = 0
-	for _, hop in HOPS do
-		if t >= hop[2] then
-			count += 1
-		end
-	end
-	return count
+local function curve(x: number, from: number, leaving: number, to: number, arriving: number): number -- with its slopes at both ends
+	local x2, x3 = x * x, x * x * x
+	return from * (2 * x3 - 3 * x2 + 1) + leaving * (x3 - 2 * x2 + x) + to * (3 * x2 - 2 * x3) + arriving * (x3 - x2)
+end
+local function leapSpeed(height: number, long: number): number
+	return 2 * height / (APEX * long)
+end
+local function fallSpeed(height: number, long: number): number
+	return FALL * height / ((1 - APEX) * long)
 end
 
--- A body of soft matter that lands: goes down fast, comes up slowly. x from 0 (touch) to 1 (leaves again).
-local function dip(x: number): number
-	return if x <= 0 or x >= 1 then 0 else sin(pi * x ^ 0.72)
+-- Legs longer (up on the toes) or shorter (knees out, heels down, trunk folding) than in the stance, by so many studs.
+local function bend(pose: Pose, length: number)
+	local down, up = math.max(-length, 0), math.max(length, 0)
+	pose.Root += v(0, length, 0.15 * down)
+	pose.Hips += v(14 * down, 0, 0)
+	pose.Chest += v(18 * down - 10 * up, 0, 0)
+	pose.Head -= v(12 * down - 8 * up, 0, 0)
+	pose.Torso -= v(0.12, 0.25, 0.1) * up
+	pose.RSole = v(pose.RSole.X * (1 - down) + 60 * up, pose.RSole.Y, pose.RSole.Z)
+	pose.LSole = v(pose.LSole.X * (1 - 0.8 * down) + 52 * up, pose.LSole.Y, pose.LSole.Z)
 end
 
--- Legs stretched by the push (up on the toes), or reaching for the ground before the touch.
-local function push(pose: Pose, share: number)
-	pose.Root += v(0, 0.2 * share, 0)
-	pose.RSole += v(24 * share, 0, 0)
-	pose.LSole += v(20 * share, 0, 0)
-	pose.Torso -= v(0.035 * share, 0, 0.03 * share)
-end
-local function reach(pose: Pose, share: number)
-	pose.Root += v(0, 0.1 * share, 0)
-end
-
--- In the air, x from 0 to 1: folded in the middle. hang = 2 for a real fall, more to float at the top.
-local function flight(pose: Pose, x: number, height: number, hang: number)
-	local strong = min1(height)
-	local fold = sin(pi * x) ^ 2 * strong
-	pose.Air = v(0, height * (1 - math.abs(2 * x - 1) ^ hang), 0)
-	push(pose, (1 - smooth(0, 0.35, x)) * strong)
-	reach(pose, smooth(0.7, 1, x) * strong)
-	pose.Root -= v(0, 0.06 * fold, 0)
-	pose.RFoot += v(-0.12 * fold, 0.24 * fold, 0.1 * fold)
-	pose.LFoot += v(0.14 * fold, 0.16 * fold, 0.16 * fold)
+-- In the air, x from 0 to 1: a quick rise, legs folded at the top, a fall that accelerates with the legs reaching for the ground.
+local function flight(pose: Pose, x: number, height: number)
+	local fold = sin(pi * x) ^ 2 * min1(height)
+	local rise = height * (if x < APEX then 1 - (1 - x / APEX) ^ 2 else 1 - ((x - APEX) / (1 - APEX)) ^ FALL)
+	local length = STRETCH * (1 - smooth(0, 0.45, x)) + REACH * smooth(0.55, 1, x) - 0.08 * fold
+	pose.Air = v(0, rise + STRETCH + (REACH - STRETCH) * x - length, 0) -- the weight follows `rise`, the legs fold up to it and reach down from it
+	bend(pose, length)
+	pose.RFoot += v(-0.12, 0.18, 0.1) * fold
+	pose.LFoot += v(0.14, 0.1, 0.16) * fold
 	pose.RSole += v(14 * fold, 0, 0)
 	pose.LSole += v(18 * fold, 0, 0)
 end
 
--- On the ground, x from 0 (touch) to 1: knees, belly and heels go down.
-local function impact(pose: Pose, x: number, depth: number)
-	local down = dip(x)
-	local first = smooth(0, 0.12, x) * (1 - smooth(0.3, 0.8, x)) -- the flesh spreads just after the touch
-	pose.Root -= v(0, down * depth, -0.12 * down * depth)
-	pose.Hips += v(8 * down * depth, 0, 0)
-	pose.Chest += v(9 * down * depth, 0, 0)
-	pose.Head -= v(5 * down * depth, 0, 0)
-	pose.Torso += v(0.1 * first * depth, 0.1 * first * depth, 0.08 * first * depth)
-	pose.Arms += v(0.06 * first * depth, 0.05 * first * depth, 0)
-	pose.Legs += v(0.1 * first * depth, 0.1 * first * depth, 0)
-	local heel = down * min1(depth)
-	pose.RSole -= v(0.55 * heel * max0(pose.RSole.X / 30) * 30, 0, 0)
-	pose.LSole -= v(0.45 * heel * max0(pose.LSole.X / 30) * 30, 0, 0)
-	reach(pose, 1 - smooth(0, 0.25, x))
+-- On the ground, x from 0 (touch) to 1, in `long` seconds. fall: speed of the landing, 0 for a body that just bends its knees.
+-- leap: speed it leaves with, 0 to stay there.
+local function contact(pose: Pose, x: number, long: number, depth: number, fall: number, leap: number)
+	local length
+	if x < BOTTOM then
+		local from = REACH * min1(fall / 3)
+		length = curve(x / BOTTOM, from, -min(fall * long * BOTTOM, 3 * (from + depth)), -depth, 0)
+	else
+		local to = STRETCH * min1(leap / 3)
+		length = curve((x - BOTTOM) / (1 - BOTTOM), -depth, 0, to, min(leap * long * (1 - BOTTOM), 3 * (to + depth)))
+	end
+	bend(pose, length)
+	-- the flesh spreads a beat after the touch
+	local flesh = depth * smooth(0.08, 0.42, x) * (1 - smooth(0.5, 0.95, x)) * (if fall > 0 then 1 else 0.5)
+	pose.Torso += v(0.24, 0.3, 0.2) * flesh
+	pose.Arms += v(0.12, 0.1, 0) * flesh
+	pose.Legs += v(0.22, 0.22, 0) * flesh
+end
+
+-- Bounces of the 9 seconds: { leaves the ground, lands, height }. Close ones are linked by one contact.
+local HOPS = { { 5.3, 5.72, 0.6 }, { 6.02, 6.44, 0.85 }, { 6.74, 7.16, 1 }, { 8.7, 9, 0.35 } }
+local LINKED, GATHER, SETTLE = 0.35, 0.28, 0.5 -- seconds: longest contact between two bounces, knees bent before one alone, and after
+
+local function hopping(pose: Pose, t: number)
+	for i, hop in HOPS do
+		local off, on, height = hop[1], hop[2], hop[3]
+		local before, after = HOPS[i - 1], HOPS[i + 1]
+		local leap, fall = leapSpeed(height, on - off), fallSpeed(height, on - off)
+		if t >= off and t < on then
+			flight(pose, (t - off) / (on - off), height)
+		elseif t < off and t >= off - GATHER and not (before and off - before[2] < LINKED) then
+			contact(pose, 1 - (off - t) / GATHER, GATHER, 0.45, 0, leap)
+		elseif t >= on and after and after[1] - on < LINKED then
+			if t < after[1] then
+				local long = after[1] - on
+				contact(pose, (t - on) / long, long, 0.28 + 0.25 * height, fall, leapSpeed(after[3], after[2] - after[1]))
+			end
+		elseif t >= on and t < on + SETTLE then
+			contact(pose, (t - on) / SETTLE, SETTLE, 0.28 + 0.25 * height, fall, 0)
+		end
+	end
+end
+
+function Poses.beat(t: number): number -- number of landings before t; the last one belongs to Poses.idle
+	local count = 0
+	for _, hop in HOPS do
+		if t > hop[2] then
+			count += 1
+		end
+	end
+	return count
 end
 
 -- Trembling of a muscle at its limit: two beats that never repeat together.
@@ -283,29 +321,21 @@ local function shake(t: number, seed: number): number
 	return sin(t * 71 + seed * 2.3) * 0.6 + sin(t * 47.3 + seed * 5.1) * 0.5
 end
 local function tension(t: number): number
-	return smooth(1, 1.15, t) * (1 - smooth(1.9, 2.1, t)) * 1.1 + smooth(2.3, 2.6, t) * (1 - smooth(2.9, 3.1, t)) * 0.5 + smooth(3.35, 3.6, t) * (1 - smooth(4.6, 4.9, t)) * 0.9 + smooth(7.75, 7.92, t) * (1 - smooth(7.96, 8.02, t)) * 1.2 + smooth(8.05, 8.15, t) * (1 - smooth(8.4, 8.65, t)) * 1.3
+	return smooth(1, 1.15, t) * (1 - smooth(1.9, 2.1, t)) * 1.1 + smooth(2.3, 2.6, t) * (1 - smooth(2.9, 3.1, t)) * 0.5 + smooth(3.35, 3.6, t) * (1 - smooth(4.6, 4.9, t)) * 0.9 + smooth(7.35, 7.92, t) * (1 - smooth(7.96, 8.02, t)) * 1.3 + smooth(8.05, 8.12, t) * (1 - smooth(8.38, 8.5, t)) * 1.4
 end
 
+local ENDING = Poses.new()
 function Poses.transformation(t: number, into: Pose)
 	for _, name in NAMES do
 		local track = NINE[name]
 		into[name] = if track then read(track, t) else STANCE[name]
 	end
-	for i, hop in HOPS do
-		local off, on, height = hop[1], hop[2], hop[3]
-		if t >= off and t < on then
-			flight(into, (t - off) / (on - off), height, 2)
-		elseif t >= off - 0.12 and t < off then
-			push(into, smooth(off - 0.12, off, t) * min1(height))
-		elseif t >= on then
-			local after = HOPS[i + 1]
-			local long = if after then min(after[1] - on, 0.42) else 0.4
-			if t < on + long then
-				impact(into, (t - on) / long, 0.35 + 0.45 * height)
-			end
-		end
-	end
+	hopping(into, t)
 	Poses.tremble(into, t, tension(t))
+	if t > 8.7 then -- already the bounce that goes on for ever: nothing changes at 9 s
+		Poses.idle((t - Timeline.DURATION) / Config.Animation.IdlePeriod, ENDING)
+		Poses.mix(into, ENDING, smooth(8.7, 8.95, t), into)
+	end
 end
 function Poses.tremble(into: Pose, t: number, force: number)
 	if force > 0.01 then
@@ -320,37 +350,50 @@ function Poses.tremble(into: Pose, t: number, force: number)
 end
 
 -- ------------------------------------------------------------------ once transformed
-local CONTACT = 0.27 -- share of a bounce spent on the ground
-local HOP = 0.62 -- height of a bounce
+local CONTACT = 0.46 -- share of a bounce spent on the ground
+local HOP = 0.5 -- height of a bounce
 
--- The bounce of the last shot: a quick dip on the toes, a soft push, then a long float. beat counts the landings (not an integer in between).
+local function vary(beat: number, seed: number): number -- -1 to 1, its own value for each bounce
+	return sin(floor(beat) * 12.9898 + seed * 4.1414) * 43758.5453 % 2 - 1
+end
+local function drift(beat: number, seed: number): number -- the same, going smoothly from one bounce to the next
+	local a = vary(beat, seed)
+	return a + (vary(beat + 1, seed) - a) * smooth(0, 1, beat % 1)
+end
+local function hopHeight(beat: number): number
+	return HOP * (1 + 0.14 * vary(beat, 1))
+end
+
+-- The bounce of the last shot. beat counts the landings (not an integer in between). The weight changes side each time, never by the
+-- same amount; arms and belly follow on their own springs (Rig.luau).
 function Poses.idle(beat: number, into: Pose)
 	Poses.copy(STANCE, into)
-	local x = beat - floor(beat)
-	local odd = if floor(beat) % 2 == 0 then 1 else -1 -- the weight changes side each time
-	local wave = sin(beat * pi) -- slow sway, two bounces long
+	local x = beat % 1
+	local period = Config.Animation.IdlePeriod
+	local ground, air = CONTACT * period, (1 - CONTACT) * period
+	local sway = sin(beat * pi) * (1 + 0.35 * drift(beat, 2)) + 0.3 * drift(beat, 3)
 	local breath = sin(beat * 2 * pi - 1.1)
-	into.Hips += v(0, 2.5 * wave, 0)
-	into.Chest += v(-2 * breath, 3.5 * wave, 1.5 * sin(beat * pi + 0.7))
-	into.Head += v(2 * breath, -3 * wave, 1.2 * odd * breath)
-	into.RArm += v(0.03 * wave, 0.06 * breath, 0)
-	into.RFore += v(0.05 * wave, -0.04 * breath, 0)
-	into.LArm += v(0, 0.05 * sin(beat * 2 * pi - 1.9), 0.05 * wave)
-	into.LFore += v(-0.06 * wave, 0.05 * breath, 0)
-	into.Root += v(0.07 * wave, 0, 0)
+	into.Root += v(0.09 * sway, 0, 0)
+	into.Hips += v(0, 3 * sway, 1.5 * sway)
+	into.Chest += v(1.5 * drift(beat, 4), 4 * sway, 2 * sin(beat * pi + 0.7) + drift(beat, 5))
+	into.Head += v(-1.5 * breath, -3 * sway + 2 * drift(beat, 6), -1.5 * sway)
+	into.RArm += v(0.03 * sway, 0.06 * breath, 0)
+	into.RFore += v(0.05 * sway, -0.04 * breath, 0)
+	into.LArm += v(0, 0.05 * sin(beat * 2 * pi - 1.9), 0.05 * sway)
+	into.LFore += v(-0.06 * sway, 0.05 * breath, 0)
+	local odd = floor(beat) % 2 == 0
 	local late
 	if x < CONTACT then
 		local on = x / CONTACT
-		impact(into, on, 0.85)
-		push(into, smooth(0.62, 1, on) * HOP)
+		contact(into, on, ground, 0.56, fallSpeed(hopHeight(beat - 1), air), leapSpeed(hopHeight(beat), air))
 		late = 1 - smooth(0, 0.3, on)
 	else
-		flight(into, (x - CONTACT) / (1 - CONTACT), HOP, 2.6)
+		flight(into, (x - CONTACT) / (1 - CONTACT), hopHeight(beat))
 		late = smooth(0.8, 1, x)
-		odd = -odd -- already the next landing
+		odd = not odd -- already the next landing
 	end
 	-- one foot touches just before the other, each in turn
-	if odd > 0 then
+	if odd then
 		into.LFoot += v(0, 0.16 * late, 0)
 	else
 		into.RFoot += v(0, 0.16 * late, 0)
@@ -476,8 +519,7 @@ end
 function Poses.landing(pose: Pose, age: number, force: number, still: number)
 	local x = age / Poses.LANDING
 	if x < 1 then
-		impact(pose, x, 0.5 + 0.9 * force)
-		push(pose, smooth(0.62, 1, x) * HOP * still)
+		contact(pose, x, Poses.LANDING, 0.3 + 0.4 * force, 9 * force, leapSpeed(HOP, (1 - CONTACT) * Config.Animation.IdlePeriod) * still)
 		local lift = force * sin(pi * x)
 		pose.RArm += v(0, 0.25 * lift, 0)
 		pose.LArm += v(0, 0.2 * lift, 0)

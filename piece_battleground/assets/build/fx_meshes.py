@@ -5,7 +5,7 @@ from mathutils import Vector
 
 TEX, OUT = sys.argv[1], sys.argv[2]
 TAU = 2 * math.pi; LIGHT = np.array([-.45, -.5, .74]); LIGHT /= np.linalg.norm(LIGHT)  # Blender axes: -Y is the front, Z is up
-NAMES = ["Smoke", "Dust", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White"]
+NAMES = ["Smoke", "Dust", "DustB", "Trunk", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White"]
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 import addon_utils; addon_utils.enable("io_scene_fbx", default_set=True)
@@ -32,16 +32,18 @@ def normals(V, F):
 def tone(V, F, dark=0.): u = np.clip(.5 + .5 * normals(V, F) @ LIGHT - dark, .02, .98); return np.column_stack([u, np.full(len(V), .5)])
 
 
-def ribbon(name, path, width, thick, up, mat):
-    """Closed blade with a lens section along path(u); up(u) gives the direction of its width."""
-    n = 64; S = [(1, 0), (.55, 1), (-.55, 1), (-1, 0), (-.55, -1), (.55, -1)]; V = []; F = []
-    for i in range(n + 1):
-        u = i / n; p = np.array(path(u)); d = np.array(path(min(u + .004, 1))) - np.array(path(max(u - .004, 0))); d /= np.linalg.norm(d); a = np.array(up(u), float); a -= d * (a @ d); a /= np.linalg.norm(a); b = np.cross(d, a); w, t = max(width(u), .004), max(thick(u), .003)
-        V += [p + a * w * x + b * t * y for x, y in S]
-    k = len(S)
-    for i in range(n):
-        for j in range(k): q = (j + 1) % k; F.append((i * k + j, i * k + q, (i + 1) * k + q, (i + 1) * k + j))
-    F += [tuple(range(k)), tuple(n * k + j for j in range(k))[::-1]]; V = np.array(V); return add(name, V, F, tone(V, F), mat)
+def blades(name, list, mat, across=(1., 0, 0)):
+    """Closed blades with a lens section: each one is (path(u), half width(u), half thickness(u)); the width lies along `across`."""
+    n = 40; S = [(1, 0), (.55, 1), (-.55, 1), (-1, 0), (-.55, -1), (.55, -1)]; k = len(S); V = []; F = []
+    for path, width, thick in list:
+        base = len(V)
+        for i in range(n + 1):
+            u = i / n; p = np.array(path(u)); d = np.array(path(min(u + .004, 1))) - np.array(path(max(u - .004, 0))); d /= np.linalg.norm(d); a = np.array(across, float); a -= d * (a @ d); a /= np.linalg.norm(a); b = np.cross(d, a); w, t = max(width(u), .004), max(thick(u), .003)
+            V += [p + a * w * x + b * t * y for x, y in S]
+        for i in range(n):
+            for j in range(k): q = (j + 1) % k; F.append(tuple(base + v for v in (i * k + j, i * k + q, (i + 1) * k + q, (i + 1) * k + j)))
+        F += [tuple(base + j for j in range(k)), tuple(base + n * k + j for j in range(k))[::-1]]
+    V = np.array(V); return add(name, V, F, tone(V, F), mat)
 
 
 def revolve(name, section, n, mat, wob=lambda a, v: (0, 0)):
@@ -80,20 +82,22 @@ made.append(revolve("FX_Ring", [(5, .0), (4.93, .13), (4.85, .0), (4.93, -.13)],
 # dust-and-air wall behind it: leans outward, broken crest, 10 studs across at the foot, 2 high
 crest = lambda a: .55 + .45 * np.interp((a / TAU * 29) % 29, np.arange(30), np.r_[T[:29], T[0]])
 made.append(revolve("FX_Wall", [(5, 0), (4.95, .8), (5.25, 2), (4.78, .8)], 116, plain, lambda a, j: ((.35 * crest(a) - .2) if j == 2 else 0, 2 * crest(a) - 2 if j == 2 else .25 * math.sin(a * 7) if j in (1, 3) else 0)))
-# pulse of pressure sliding along a limb: thin lens ring, thicker on one side, 4 studs across
-made.append(revolve("FX_Pulse", [(2, 0), (1.93, .07), (1.84, 0), (1.93, -.07)], 96, plain, lambda a, j: (.06 * math.sin(a * 2 + 1) + (-.26 * (.5 + .5 * math.sin(a + .6)) ** 3 if j == 2 else 0), .09 * math.sin(a * 3))))
-# smooth glass ring that bends the picture behind it, 10 studs across
-made.append(revolve("FX_Lens", [(4.4 + .6 * math.cos(q / 10 * TAU), .42 * math.sin(q / 10 * TAU)) for q in range(10)], 72, plain))
-# smoke that winds around a limb: needle tail, fat belly, curled head
+# pressure that runs over the ground at each push and each landing: a thin flat band, torn on both sides, 10 studs across
+S = rng.uniform(0, 1, 37); rough = lambda a, q: np.interp((a / TAU * 37 + q) % 37, np.arange(38), np.r_[S, S[0]])
+made.append(revolve("FX_Pulse", [(5, 0), (4.5, .06), (3.8, 0), (4.5, -.06)], 148, plain, lambda a, j: (-.5 * rough(a, 9) ** 3 if j == 0 else -1.3 * rough(a, 0) ** 2 if j == 2 else 0, 0)))
+# edge of the bubble of pressed air: a bare arch that faces the eye, thin at the top and nothing at the feet, 10 studs across, 5 high
+made.append(blades("FX_Lens", [(lambda u: (-4.93 * math.cos(u * math.pi), 0, 4.93 * math.sin(u * math.pi)), lambda u: .03, lambda u: .085 * math.sin(u * math.pi) ** 2)], plain, (0, 1., 0)))
+# tongue of dark energy that lies along a limb: needle tail, belly in the first third, long point, a second tongue that parts from it; 5 studs long
 for side, s in (("R", 1), ("L", -1)):
-    reach = lambda u: .8 + 1.5 * u ** 1.4
-    path = lambda u, s=s: (s * math.cos(u * 1.05 * TAU) * reach(u), math.sin(u * 1.05 * TAU) * reach(u), 5 * (u ** 1.2 - .5))
-    w = lambda u: .95 * (math.sin(min(u / .7, 1) * math.pi / 2) ** 2 if u < .7 else max(math.cos((u - .7) / .3 * math.pi / 2), 0) ** .8); made.append(ribbon(f"FX_Swirl{side}", path, w, lambda u: .13 * w(u) ** .8, lambda u, s=s: (s * math.cos(u * 1.05 * TAU) * .5, math.sin(u * 1.05 * TAU) * .5, 1), tones))
+    fat = lambda u, k: math.sin(min(u / k, 1) * math.pi / 2) ** 1.3 if u < k else max(1 - (u - k) / (1 - k), 0) ** .8
+    main = (lambda u, s=s: (s * (.22 * math.sin(u * 4.4) + .3 * u * u), -.5 * math.sin(u * math.pi) * (1 - .4 * u), 5 * (u - .5)), lambda u: .3 * fat(u, .36), lambda u: .09 * fat(u, .36))
+    side_tongue = (lambda u, s=s: (s * (.1 - .62 * u ** .8), -.5 + .1 * u, -1.2 + 2.5 * u), lambda u: .15 * fat(u, .3), lambda u: .05 * fat(u, .3))
+    made.append(blades(f"FX_Swirl{side}", [main, side_tongue], plain))
 made += [puff("FX_PuffA", 4, 13, tones), puff("FX_PuffB", 9, 11, tones), rock("FX_RockA", 3, plain), rock("FX_RockB", 12, plain)]
 
 # ------------------------------------------------ picture carriers: one small plane each, facing up
 for i, n in enumerate(NAMES):
-    o = add(f"TEX_{n}", [(-.5, -.5, 0), (.5, -.5, 0), (.5, .5, 0), (-.5, .5, 0)], [(0, 1, 2, 3)], [(0, 0), (1, 0), (1, 1), (0, 1)], material(f"TEX_{n}", f"{TEX}/TEX_{n}.png"), False); o.location = (i * 1.4 - 10.5, -9, 0); made.append(o)
+    o = add(f"TEX_{n}", [(-.5, -.5, 0), (.5, -.5, 0), (.5, .5, 0), (-.5, .5, 0)], [(0, 1, 2, 3)], [(0, 0), (1, 0), (1, 1), (0, 1)], material(f"TEX_{n}", f"{TEX}/TEX_{n}.png"), False); o.location = (i * 1.4 - 11.9, -9, 0); made.append(o)
 for i, o in enumerate(made[:-len(NAMES)]): o.location = ((i % 4) * 13 - 19.5, (i // 4) * 13, 0)
 
 for o in made: o.select_set(True)

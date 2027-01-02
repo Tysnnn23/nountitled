@@ -12,25 +12,26 @@ local Textures = require(script.Parent.Textures)
 local Kit = {}
 Kit.__index = Kit
 
-export type Source = { emitter: ParticleEmitter, life: number, debt: number }
+export type Source = { emitter: ParticleEmitter, life: number, debt: number, share: number }
+type Budget = {
+	cap: number,
+	live: number,
+	clock: number,
+	ends: { [number]: number }, -- particles that die in each tenth of a second
+	thin: number, -- 1 near, 0.5 far, 0 hidden
+}
 type Fields = {
 	folder: Folder,
 	hub: Part, -- carries every attachment
 	random: Random,
 	quality: number,
-	share: number, -- of the particles and of the number of things
-	thin: number, -- 1 near, 0.5 far
-	clock: number,
-	live: number,
-	ends: { [number]: number }, -- particles that die in each tenth of a second
-	cap: number,
+	budget: Budget, -- the same one for the branches
 	isGone: boolean,
 }
 export type Kit = typeof(setmetatable({} :: Fields, Kit))
 
 local ROOT = "TransformationFx"
 local STEP = 0.1
-local SHARE = { 0.25, 0.5, 1 }
 
 -- Beams take a NumberSequence for their transparency: made once, for 21 levels.
 local LEVELS = 20
@@ -45,6 +46,19 @@ for name, hex in Config.Effects.Colors :: { [string]: string } do
 end
 Kit.colors = colors
 
+local function make(name: string, parent: Instance, quality: number, budget: Budget): Kit
+	local folder = Instance.new("Folder")
+	folder.Name = name
+	folder.Parent = parent
+	local hub = Instance.new("Part")
+	hub.Name = "Hub"
+	hub.Anchored, hub.CanCollide, hub.CanTouch, hub.CanQuery, hub.CastShadow = true, false, false, false, false
+	hub.Size = Vector3.one
+	hub.Transparency = 1
+	hub.Parent = folder
+	return setmetatable({ folder = folder, hub = hub, random = Random.new(), quality = quality, budget = budget, isGone = false } :: Fields, Kit)
+end
+
 function Kit.new(name: string, quality: number): Kit
 	local root = Workspace:FindFirstChild(ROOT)
 	if not root then
@@ -53,34 +67,23 @@ function Kit.new(name: string, quality: number): Kit
 		made.Parent = Workspace
 		root = made
 	end
-	local folder = Instance.new("Folder")
-	folder.Name = name
-	folder.Parent = root
-	local hub = Instance.new("Part")
-	hub.Name = "Hub"
-	hub.Anchored, hub.CanCollide, hub.CanTouch, hub.CanQuery, hub.CastShadow = true, false, false, false, false
-	hub.Size = Vector3.one
-	hub.Transparency = 1
-	hub.Parent = folder
 	local level = math.clamp(math.floor(quality), 1, 3)
-	local self: Kit = setmetatable({
-		folder = folder,
-		hub = hub,
-		random = Random.new(),
-		quality = level,
-		share = SHARE[level],
-		thin = 1,
-		clock = 0,
-		live = 0,
-		ends = {},
-		cap = Config.Effects.LiveParticles[level],
-		isGone = false,
-	} :: Fields, Kit)
-	return self
+	return make(name, root :: Instance, level, { cap = Config.Effects.LiveParticles[level], live = 0, clock = 0, ends = {}, thin = 1 })
+end
+
+-- A part of the stock that can be thrown away before the rest; it draws on the same budget.
+function Kit.Branch(self: Kit, name: string): Kit
+	return make(name, self.folder, self.quality, self.budget)
 end
 
 function Kit.Pick(self: Kit, low: number, medium: number, high: number): number
 	return if self.quality == 1 then low elseif self.quality == 2 then medium else high
+end
+
+function Kit.Place(self: Kit, at: Vector3)
+	if (self.hub.Position - at).Magnitude > 20 then
+		self.hub.CFrame = CFrame.new(at)
+	end
 end
 
 function Kit.Spot(self: Kit): Attachment
@@ -102,7 +105,7 @@ function Kit.Source(self: Kit, spot: Attachment, name: string, direction: Enum.N
 		for key, value in props do
 			if key == "Color" and typeof(value) == "string" then
 				emitter.Color = ColorSequence.new(colors[value])
-			elseif key ~= "Picture" and key ~= "Plain" then
+			elseif key ~= "Picture" and key ~= "Plain" and key ~= "Share" then
 				(emitter :: any)[key] = value
 			end
 		end
@@ -115,28 +118,29 @@ function Kit.Source(self: Kit, spot: Attachment, name: string, direction: Enum.N
 		emitter.FlipbookMode = Enum.ParticleFlipbookMode.OneShot
 	end
 	emitter.Parent = spot
-	return { emitter = emitter, life = emitter.Lifetime.Max, debt = 0 }
+	return { emitter = emitter, life = emitter.Lifetime.Max, debt = 0, share = style.Share[self.quality] }
 end
 
 function Kit.Emit(self: Kit, source: Source, count: number)
-	local n = math.min(math.floor(count), self.cap - self.live)
-	if n <= 0 or self.isGone or self.thin == 0 then
+	local budget = self.budget
+	local n = math.min(math.floor(count), budget.cap - budget.live)
+	if n <= 0 or self.isGone or budget.thin == 0 then
 		return
 	end
 	source.emitter:Emit(n)
-	self.live += n
-	local slot = math.ceil((self.clock + source.life) / STEP) + 1
-	self.ends[slot] = (self.ends[slot] or 0) + n
+	budget.live += n
+	local slot = math.ceil((budget.clock + source.life) / STEP) + 1
+	budget.ends[slot] = (budget.ends[slot] or 0) + n
 end
 
 -- A burst written for quality 3; never less than one.
 function Kit.Burst(self: Kit, source: Source, count: number)
-	self:Emit(source, math.max(1, math.round(count * self.share * self.thin)))
+	self:Emit(source, math.max(1, math.round(count * source.share * self.budget.thin)))
 end
 
 -- A steady flow, in particles per second at quality 3.
 function Kit.Flow(self: Kit, source: Source, rate: number, dt: number)
-	source.debt = math.min(source.debt + rate * self.share * self.thin * dt, 6)
+	source.debt = math.min(source.debt + rate * source.share * self.budget.thin * dt, 6)
 	if source.debt >= 1 then
 		local n = math.floor(source.debt)
 		source.debt -= n
@@ -172,34 +176,35 @@ function Kit.Shape(self: Kit, name: string, keepPicture: boolean): Meshes.Shape?
 	return Meshes.make(name, self.folder, keepPicture)
 end
 
+-- Once per frame, by the owner of the budget.
 function Kit.Step(self: Kit, dt: number)
-	local from = math.floor(self.clock / STEP) + 1
-	self.clock += dt
-	for slot = from, math.floor(self.clock / STEP) do
-		local n = self.ends[slot]
+	local budget = self.budget
+	local from = math.floor(budget.clock / STEP) + 1
+	budget.clock += dt
+	for slot = from, math.floor(budget.clock / STEP) do
+		local n = budget.ends[slot]
 		if n then
-			self.live -= n
-			self.ends[slot] = nil
+			budget.live -= n
+			budget.ends[slot] = nil
 		end
 	end
 end
 
 -- Too far: everything that is already in the air disappears too.
 function Kit.Hide(self: Kit)
-	self.thin = 0
+	local budget = self.budget
+	budget.thin = 0
 	for _, item in self.folder:GetDescendants() do
 		if item:IsA("ParticleEmitter") then
 			item:Clear()
-		elseif item:IsA("Beam") then
+		elseif item:IsA("Beam") or item:IsA("PointLight") then
 			item.Enabled = false
 		elseif item:IsA("BasePart") or item:IsA("Decal") then
 			item.Transparency = 1
-		elseif item:IsA("Highlight") or item:IsA("PointLight") then
-			item.Enabled = false
 		end
 	end
-	self.live = 0
-	table.clear(self.ends)
+	budget.live = 0
+	table.clear(budget.ends)
 end
 
 function Kit.Destroy(self: Kit)
@@ -209,7 +214,7 @@ function Kit.Destroy(self: Kit)
 	self.isGone = true
 	local root = self.folder.Parent
 	self.folder:Destroy()
-	if root and #root:GetChildren() == 0 then
+	if root and root.Name == ROOT and #root:GetChildren() == 0 then
 		root:Destroy()
 	end
 end

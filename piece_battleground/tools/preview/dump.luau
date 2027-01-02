@@ -16,10 +16,11 @@ local skeleton = process.env.FIGHTER_SKELETON or "/tmp/claude-0/s/791550625914/s
 
 local load = mock.load(source)
 local Rig = load("Rig")
+local PERIOD = load("Config").Animation.IdlePeriod
 local imports = {
-	plain = { joints = true },
+	plain = {},
 	turned = {
-		turn = CFrame.new(40, 7, -12) * CFrame.Angles(0, math.pi, 0), scale = 0.5, each = true, joints = true,
+		turn = CFrame.new(40, 7, -12) * CFrame.Angles(0, math.pi, 0), scale = 0.5, bones = "each",
 		axes = function(name) return CFrame.Angles(#name * 0.7, #name * 1.3, string.byte(name) * 0.4) end,
 	},
 }
@@ -28,6 +29,7 @@ local character = mock.character(CFrame.new(0, 3, 0))
 local root = character.HumanoidRootPart
 local rig = Rig.new(model, character)
 assert(rig, table.concat(mock.warnings, "\n"))
+assert(#mock.frozen(rig.model) == 0, "meshes without bones: " .. table.concat(mock.frozen(rig.model), ", "))
 
 local frames = {}
 local function write(label: string)
@@ -88,7 +90,7 @@ end
 local scenes = {
 	avatar = function() avatar(1) end,
 	transformation = function() transformation(1, 9) end,
-	idle = function() play("idle", 1.44, function() return Vector3.zero end, 2.88) end,
+	idle = function() play("idle", 2 * PERIOD, function() return Vector3.zero end, 2 * PERIOD) end,
 	walk = function() play("walk", 1, function() return Vector3.new(0, 0, -7) end, 1) end,
 	run = function() play("run", 0.85, function() return Vector3.new(0, 0, -16) end, 1) end,
 	strafe = function() play("strafe", 1, function() return Vector3.new(14, 0, -2) end, 1) end,

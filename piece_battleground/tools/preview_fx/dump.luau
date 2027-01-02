@@ -1,39 +1,72 @@
 -- Plays the real effects with the real body outside Roblox and writes what is visible at some instants (see preview.sh).
---   lune run tools/preview_fx/dump.luau <out.json> <times, e.g. "1.1 3.5 8.2 r1 10"> [quality] [camera x,y,z]       r0.2 = 0.2 s after the revert
+--   lune run tools/preview_fx/dump.luau <out.json> <times, e.g. "1.1 3.5 8.2 r1 10"> [quality] [camera]       r0.2 = 0.2 s after the revert
+-- camera: "player" follows CameraRig.luau from behind the shoulder (default), "left" the same from the other shoulder, or "x,y,z".
 local fs = require("@lune/fs")
+local luau = require("@lune/luau")
 local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
 local Body = require("../preview/mock")
 local World = require("../../tests/fx_mock")
-local Vector3, CFrame = roblox.Vector3, roblox.CFrame
+local Vector3, CFrame = roblox.Vector3, World.CFrame
 
 local out, list, quality = process.args[1], process.args[2] or "1.1 3.5 6 8.3", tonumber(process.args[3]) or 3
-local eye = {}
-for n in string.gmatch(process.args[4] or "-7,9,-27", "[^,]+") do
-	table.insert(eye, tonumber(n))
-end
+local view = process.args[4] or "player"
 local skeleton = process.env.FIGHTER_SKELETON or "/tmp/claude-0/s/791550625914/scratchpad/work/assets/skeleton.json"
 local Rig = Body.load("src/ReplicatedStorage/Transformation")("Rig")
 local model, info = Body.fighter(skeleton, { joints = true })
 local avatar = Body.character(CFrame.new(0, 3, 0))
 local rig = assert(Rig.new(model, avatar), table.concat(Body.warnings, "\n"))
+local contour = rig.model:FindFirstChild("Ink_Limbs", true) -- the effects light it up in red
+contour.Color, contour.Material = roblox.Color3.fromRGB(22, 13, 16), roblox.Enum.Material.SmoothPlastic
 
 local world = World.world({ seed = tonumber(process.env.SEED or "5") })
 if not process.env.BARE then
 	world.import(false)
 end
-world.camera.CFrame = CFrame.lookAt(Vector3.new(eye[1], eye[2], eye[3]), Vector3.new(0, 5, 0))
 local fx = world.Fx.new({ character = world.character, root = world.root, rig = nil, isLocal = true, quality = quality })
 
+-- The camera ----------------------------------------------------------------------------------------------------------------
+local shared = { WaitForChild = function()
+	return { Config = world.Config, Timeline = world.Timeline }
+end }
+local CameraRig = luau.load(fs.readFile("src/StarterPlayerScripts/TransformationClient/CameraRig.luau"), { debugName = "CameraRig", environment = {
+	Vector3 = Vector3, CFrame = CFrame, Enum = roblox.Enum, script = { Parent = { World = {} } },
+	require = function(module)
+		return module
+	end,
+	game = { GetService = function(_, name)
+		return if name == "ReplicatedStorage" then shared else {}
+	end },
+} })()
+local fixed = {}
+for n in string.gmatch(view, "[^,]+") do
+	table.insert(fixed, tonumber(n))
+end
+local function shoot(t)
+	local camera = world.camera
+	if #fixed == 3 then
+		camera.CFrame, camera.FieldOfView = CFrame.lookAt(Vector3.new(fixed[1], fixed[2], fixed[3]), Vector3.new(0, 5, 0)), tonumber(process.env.FOV or "45")
+		return
+	end
+	local focus = Vector3.new(0, 4.5 + world.Config.Look.CameraHeight * world.Timeline.smooth(6, 8.2, t), 0)
+	local plain = CFrame.lookAt(Vector3.new(if view == "left" then -4 else 4, 8, 12), focus)
+	local yaw = math.atan2(-plain.LookVector.X, -plain.LookVector.Z)
+	local shot = CameraRig.shot(t, 0, math.pi)
+	camera.CFrame = CameraRig.blend(plain, focus, CFrame.new(), (CameraRig.near(yaw)), shot, 1)
+	camera.FieldOfView = 70 + shot.fov
+end
+
+-- The film --------------------------------------------------------------------------------------------------------------------
 local frames = {}
-local function write(label)
+local function write(label, isSeen)
 	local frame = world.dump()
 	local clear = {}
 	for _, part in rig.parts do
 		clear[part.Name] = part.Transparency
 	end
-	frame.label, frame.bones, frame.clear, frame.seen, frame.at = label, Body.matrices(rig.model, info), clear, rig.present, { 0, 0, 0 }
+	frame.label, frame.bones, frame.clear, frame.seen, frame.at = label, Body.matrices(rig.model, info), clear, isSeen and rig.present, { 0, 0, 0 }
+	frame.edge = { contour.Color.R, contour.Color.G, contour.Color.B }
 	table.insert(frames, frame)
 end
 local dt, t, revert = 1 / 60, 0, nil
@@ -46,12 +79,14 @@ for word in string.gmatch(list, "%S+") do
 		end
 		while revert < wanted do
 			revert += dt
+			shoot(9)
 			world.step(dt)
 			world.heartbeat(dt)
 		end
 	else
 		while t < wanted do
 			t += dt
+			shoot(t)
 			if t >= 1 and t - dt < 1 then
 				fx:SetRig(rig)
 			end
@@ -65,6 +100,6 @@ for word in string.gmatch(list, "%S+") do
 			world.step(dt)
 		end
 	end
-	write(word)
+	write(word, not revert or revert < 0.2)
 end
 fs.writeFile(out, serde.encode("json", { frames = frames }))

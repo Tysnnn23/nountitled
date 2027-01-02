@@ -12,19 +12,18 @@ local function check(isTrue, what)
 	passed += 1
 end
 
-local isOn, switches = true, 0
-local controls = {
-	Enable = function()
-		isOn = true
-		switches += 1
-	end,
-	Disable = function()
-		isOn = false
-		switches += 1
-	end,
-}
+-- The default control scripts, as they behave: every frame they write what is asked, and switched off and on again they
+-- have forgotten the keys that are still down.
+local keys = { isOn = true, walk = 0, jump = false }
+local controls = {}
+function controls.Enable()
+	keys.isOn, keys.walk, keys.jump = true, 0, false
+end
+function controls.Disable()
+	keys.isOn, keys.walk, keys.jump = false, 0, false
+end
 local client = Mock.client({
-	PlayerModule = { -- required by our script like the real one
+	PlayerModule = {
 		GetControls = function()
 			return controls
 		end,
@@ -33,11 +32,25 @@ local client = Mock.client({
 local me = client.player
 Mock.make("ModuleScript", "PlayerModule", me.PlayerScripts)
 local Input = client.module("Input")
+client.run:BindToRenderStep("ControlScriptRenderstep", 100, function()
+	local humanoid = me.Character and me.Character.Humanoid
+	if humanoid and keys.isOn then
+		humanoid:Move(roblox.Vector3.new(0, 0, -keys.walk))
+		humanoid.Jump = keys.jump
+	end
+end)
 local quiet = Mock.connections
 Input.start()
 local body = client.character(me)
 local humanoid = body.Humanoid
 local key = client.binds.TransformationRequest
+local notices = {}
+Input.notify = function(text)
+	table.insert(notices, text)
+end
+local function isFree() -- what the lock takes away
+	return client.bag and body.Humanoid:GetStateEnabled(States.Jumping)
+end
 
 -- requests
 check(Input.request() and #client.requests == 1 and client.requests[1][1] == "Transform", "one request")
@@ -47,33 +60,43 @@ key("", Enum.UserInputState.Begin)
 key("", Enum.UserInputState.End)
 check(#client.requests == 2, "the key sends one request per press")
 
--- locked by an enemy with a tool in the hand; the server takes the tool first
+-- locked by an enemy while running with a tool in the hand; the server takes the tool first
+keys.walk, keys.jump = 1, true -- two keys go down, and stay down
+local walk, fading = client.track(0.9), client.track(1)
+client.tracks = { walk, fading }
+body.HumanoidRootPart.AssemblyLinearVelocity = roblox.Vector3.new(0, 0, -16)
 local sword = Mock.make("Tool", "Sword", body)
 client.frame(0.1)
 humanoid:UnequipTools()
 body:SetAttribute("Immobilized", true)
-check(not isOn and not client.bag and client.binds.TransformationLock ~= nil, "controls, bag and jump are off at once")
-check(humanoid:GetStateEnabled(States.Jumping) == false, "no jump")
+check(not client.bag and humanoid:GetStateEnabled(States.Jumping) == false, "bag and jump are off at once")
+check(walk.Speed == 0 and body.HumanoidRootPart.AssemblyLinearVelocity.Magnitude == 0, "no walking in place, no footsteps")
 client.frame(1)
+check(humanoid.MoveDirection.Magnitude == 0 and not humanoid.Jump, "the keys have no effect")
+fading.IsPlaying = false -- over during the lock
 check(not Input.request() and #client.requests == 2, "no request while locked")
 sword.Parent = body
 check(sword.Parent == me.Backpack, "a tool cannot be taken")
 body:SetAttribute("Immobilized", nil)
-check(isOn and client.bag and client.binds.TransformationLock == nil and humanoid:GetStateEnabled(States.Jumping), "all given back")
+check(isFree(), "all given back")
+check(walk.Speed == 0.9 and fading.Speed == 0, "the walk goes on, a finished animation is left alone")
 check(sword.Parent == body, "the tool is back in the hand")
-check(switches == 2, "controls switched once each way")
+client.frame(1 / 60)
+check(humanoid.MoveDirection.Z == -1 and humanoid.Jump, "the keys that are still down work at once after the release")
 
 -- then ragdolled, straight after the lock
 body:SetAttribute("Immobilized", true)
 client.frame(0.1)
 body:SetAttribute("Immobilized", nil)
+body.HumanoidRootPart.AssemblyLinearVelocity = roblox.Vector3.new(75, 38, 0)
 body:SetAttribute("Ragdolled", true)
-check(not isOn and humanoid:GetState() == States.Physics, "ragdoll: physics state")
+check(body.HumanoidRootPart.AssemblyLinearVelocity.X == 75, "the knockback is not stopped")
+check(not isFree() and humanoid:GetState() == States.Physics, "ragdoll: physics state")
 humanoid:ChangeState(States.Running)
 client.frame(0.1)
 check(humanoid:GetState() == States.Physics, "kept in physics")
 body:SetAttribute("Ragdolled", nil)
-check(isOn and humanoid:GetState() == States.GettingUp, "gets up")
+check(isFree() and humanoid:GetState() == States.GettingUp, "gets up")
 
 -- death and respawn while locked
 body:SetAttribute("Immobilized", true)
@@ -82,26 +105,44 @@ client.frame(0.1)
 body:Destroy()
 me.Character = nil
 client.frame(0.1)
-check(isOn and client.bag, "nothing stays locked without a body")
+check(client.bag, "nothing stays locked without a body")
 body = client.character(me)
 humanoid = body.Humanoid
 client.frame(0.1)
-check(isOn and humanoid:GetStateEnabled(States.Jumping), "a new body is free")
+check(isFree(), "a new body is free")
 
 -- own transformation: the tool that asked for it is put away and stays there
 local tool = Mock.make("Tool", "Transformation", body)
 client.frame(1)
 me:SetAttribute("TransformStart", client.now)
 me:SetAttribute("TransformState", "Transforming")
-check(not isOn and tool.Parent == me.Backpack, "locked during the 9 s, tool put away")
+check(not isFree() and tool.Parent == me.Backpack, "locked during the 9 s, tool put away")
 client.frame(9)
 me:SetAttribute("TransformState", "Transformed")
-check(isOn and tool.Parent == me.Backpack, "free at 9 s, the tool stays in the bag")
-client.frame(1)
-check(Input.request(), "ends it early")
+check(isFree() and tool.Parent == me.Backpack, "free at 9 s, the tool stays in the bag")
+local sent = #client.requests
+for _ = 1, 4 do -- the button was being hammered when the 9 seconds ended
+	key("", Enum.UserInputState.Begin)
+	client.frame(0.45)
+end
+check(#client.requests == sent and #notices == 0, "nothing ends a transformation that has just begun")
+client.frame(60)
+key("", Enum.UserInputState.Begin)
+check(#client.requests == sent and #notices == 1, "one press only warns")
+client.frame(5)
+key("", Enum.UserInputState.Begin)
+check(#client.requests == sent and #notices == 2, "too late for a second press: a new warning")
+key("", Enum.UserInputState.Begin)
+check(#client.requests == sent, "a double click is one press")
+client.frame(0.5)
+key("", Enum.UserInputState.Begin)
+check(#client.requests == sent + 1, "two presses end it early")
+client.frame(0.5)
+key("", Enum.UserInputState.Begin)
+check(#client.requests == sent + 1, "and the next one starts over")
 me:SetAttribute("TransformState", "Transforming")
 client.frame(3)
-check(isOn, "a state that the server forgot does not hold the player")
+check(isFree(), "a state that the server forgot does not hold the player")
 me:SetAttribute("TransformState", "Normal")
 
 -- random order of everything: always consistent, never stuck
@@ -121,12 +162,14 @@ for _ = 1, 4000 do
 	else
 		client.frame(math.random() * 0.3)
 	end
-	check(isOn == not Input.isLocked() and client.bag == isOn, "controls follow the state")
-	check(body.Humanoid:GetStateEnabled(States.Jumping) == isOn, "jump follows the state")
+	local isLocked = Input.isLocked()
+	check(client.bag == not isLocked, "the bag follows the state")
+	check(body.Humanoid:GetStateEnabled(States.Jumping) == not isLocked, "jump follows the state")
+	check(client.tracks[1].Speed == (if isLocked then 0 else 1), "the animation follows the state")
 end
 Input.stop()
 body:Destroy()
-check(isOn and client.bag and next(client.binds) == nil and Mock.connections == quiet, `nothing left: {Mock.connections - quiet}`)
+check(client.bag and next(client.binds) == nil and Mock.connections == quiet, `nothing left: {Mock.connections - quiet}`)
 
 -- gauge ---------------------------------------------------------------------------------------------------------------------
 local Hud = client.module("Hud")
@@ -146,6 +189,10 @@ end
 check(hud.fill == 1 and hud.parts.label.Text == "PRÊT   APPUIE SUR G", "full and ready")
 hud:Update(1 / 60, look("Ready", 528, ""))
 check(hud.parts.label.Text == "PRÊT À SE TRANSFORMER" and hud.parts.sealFist.Visible, "touch")
+hud:Update(1 / 60, look("Ready", 528, "CROIX HAUT"))
+check(hud.parts.label.Text == "PRÊT   APPUIE SUR CROIX HAUT" and hud.parts.key.Text == "" and hud.parts.sealFist.Visible, "gamepad: too long for the seal")
+hud:Update(1 / 60, look("Ready", 528))
+check(hud.parts.key.Text == "G" and not hud.parts.sealFist.Visible, "the key in the seal")
 local shown = 1
 for _ = 1, 300 do
 	hud:Update(1 / 60, look("Transformed", 100))

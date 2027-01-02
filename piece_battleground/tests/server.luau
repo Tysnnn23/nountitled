@@ -79,6 +79,13 @@ local function scenario(name, options, body)
 		function t.fallen(character)
 			return character:GetAttribute("Ragdolled") == true
 		end
+		function t.place(character) -- the middle of the root
+			return character.HumanoidRootPart.Position
+		end
+		function t.move(character, position) -- as the script that brings lost swimmers back does, with nobody asked
+			character.HumanoidRootPart.AssemblyLinearVelocity = Vector3.zero
+			character:PivotTo(roblox.CFrame.new(position))
+		end
 		function t.check(character) -- exactly its first values
 			local now, before = Mock.snapshot(character), saved[character]
 			for i = 1, math.max(#now, #before) do
@@ -322,7 +329,7 @@ scenario("240 interruptions at random times, seven causes", {}, function(t)
 		if cause ~= 2 then
 			equal(t.state(hero), "Normal", `cause {cause}: back to normal`)
 			equal(hero:GetAttribute("TransformStart"), nil, "start removed")
-			equal(t.gauges.get(hero) > 526, true, "gauge kept")
+			near(t.gauges.get(hero), 528 - 60 * 1.6, 1e-6, "the gauge pays the minimum, and only that")
 			if cause ~= 5 and character.Parent and character.Humanoid.Health > 0 then
 				equal(character.HumanoidRootPart.Anchored, false, "fighter free")
 			end
@@ -341,28 +348,44 @@ scenario("240 interruptions at random times, seven causes", {}, function(t)
 	end
 end)
 
-scenario("two overlapping transformations hold the same enemy", {}, function(t)
+-- Timeline.shock(t) = 1 - (9 - t)^1.6: when the wave passes somebody at this distance.
+local function waveAt(distance)
+	return 9 - (1 - distance / 35) ^ (1 / 1.6)
+end
+
+scenario("two overlapping transformations: each shockwave throws, the enemy never walks away in between", {}, function(t)
 	local world = t.world
 	local one, two = t.full("One", Vector3.new(0, 3, 0)), t.full("Two", Vector3.new(60, 3, 0))
-	local between = t.join("Between", Vector3.new(30, 3, 0))
+	local between = t.join("Between", Vector3.new(30, 3, 0)).Character
+	local start = world.now
 	t.press(one)
-	world.run(4)
+	world.run(6)
 	t.press(two)
-	equal(between.Character.Humanoid.Health, 95, "first aura")
-	world.run(4.95)
-	equal(between.Character.Humanoid.Health, 90, "second aura hurts once as well")
+	equal(between.Humanoid.Health, 95, "first aura")
 	world.run(0.1)
-	equal(t.state(one), "Transformed", "first one done")
-	equal(t.held(between.Character), true, "still held by the second")
-	equal(t.fallen(between.Character), false, "not thrown while held")
-	world.run(1.2) -- 10.25 s: the second still has 2.75 s to go
-	equal(t.held(between.Character), false, "never locked longer than MaxLock")
-	equal(t.state(two), "Transforming", "second one goes on")
-	world.run(2)
-	equal(t.held(between.Character), false, "not caught twice by the same aura")
-	world.run(1)
-	equal(t.fallen(between.Character), true, "thrown by the second shockwave")
-	equal(between.Character.HumanoidRootPart.AssemblyLinearVelocity.X < 0, true, "away from the second")
+	equal(between.Humanoid.Health, 90, "second aura hurts once as well")
+	local free, longestFree, thrownAt, heldAgain = 0, 0, nil, nil
+	world.run(8.85, function() -- until the second one is over, 15 s after the start
+		local at = world.now - start
+		if t.fallen(between) and not thrownAt then
+			thrownAt = at
+			equal(between.HumanoidRootPart.AssemblyLinearVelocity.X > 0, true, "away from the first")
+		end
+		if thrownAt and not heldAgain and t.held(between) then
+			heldAgain = at
+		end
+		free = if t.combat.canAct(between) then free + 1 / 60 else 0
+		longestFree = math.max(longestFree, free)
+	end)
+	near(thrownAt, waveAt(30), 2 / 60, "the first shockwave throws him although the second aura holds him")
+	near(heldAgain, thrownAt + 2.2, 0.25, "the second one takes him again as soon as he stands")
+	equal(longestFree <= 0.25, true, `free for {longestFree} s in the middle of the second transformation`)
+	world.run(0.1)
+	equal(t.state(two), "Transformed", "second one done")
+	equal(t.fallen(between), true, "thrown by the second shockwave too")
+	equal(between.Humanoid.Health, 90, "hurt once by each, no more")
+	world.run(2.5)
+	equal(t.combat.canAct(between), true, "and free afterwards")
 end)
 
 scenario("overlap, each order of release, and cancellation of one holder", {}, function(t)
@@ -378,15 +401,28 @@ scenario("overlap, each order of release, and cancellation of one holder", {}, f
 	t.service.cancel(two)
 	equal(t.held(between.Character), false, "last token gone")
 	t.restored()
+	t.gauges.set(one, 528)
+	t.gauges.set(two, 528)
 	world.run(0.5)
+	local start = world.now
 	t.press(one)
 	world.run(0.5)
 	t.press(two)
-	world.run(8.4)
-	equal(t.held(between.Character), true, "held by the second at 8.9 s")
-	world.run(0.5)
-	equal(t.held(between.Character), false, "released by the second wave")
-	equal(t.fallen(between.Character), true, "thrown once")
+	local thrown, upAt, lastSpeed = {}, nil, 0
+	world.run(12, function()
+		local speed = between.Character.HumanoidRootPart.AssemblyLinearVelocity.Y
+		if speed > lastSpeed + 10 then
+			table.insert(thrown, world.now - start)
+		end
+		lastSpeed = speed
+		if #thrown > 0 and not upAt and not t.fallen(between.Character) then
+			upAt = world.now - start
+		end
+	end)
+	near(thrown[1], waveAt(20), 2 / 60, "thrown by the first wave")
+	equal(#thrown, 2, "and by the second one while he is still flying")
+	near(upAt, thrown[2] + 2.2, 3 / 60, "which keeps him down longer")
+	equal(between.Character.Humanoid.Health, 80, "two auras, twice")
 end)
 
 scenario("two fighters transform next to each other", {}, function(t)
@@ -527,11 +563,12 @@ scenario("refusals: dead, ragdolled, no character; dying ends it; gauge kept", {
 	t.press(hero)
 	equal(t.notices(hero)[#t.notices(hero)], "Transformation déjà en cours.", "already")
 	world.run(20)
-	local left = t.gauges.get(hero)
+	near(t.gauges.get(hero), 528 - 11.3 * 1.6, 0.1, "11.3 s used")
 	hero.Character.Humanoid.Health = 0
 	world.run(0.1)
 	equal(t.state(hero), "Normal", "death ends it")
-	near(t.gauges.get(hero), left, 0.05, "gauge kept after death")
+	local left = 528 - 60 * 1.6
+	near(t.gauges.get(hero), left, 1e-6, "the rest of the minimum is paid, the gauge survives the death")
 	world.run(0.3)
 	t.press(hero)
 	equal(t.notices(hero)[#t.notices(hero)], "Impossible : tu es K.O.", "dead")
@@ -540,7 +577,42 @@ scenario("refusals: dead, ragdolled, no character; dying ends it; gauge kept", {
 	t.press(hero)
 	equal(t.notices(hero)[#t.notices(hero)], "Ton personnage n'est pas prêt.", "no character")
 	t.watch(world.spawn(hero, Vector3.new(0, 3, 0)))
-	near(t.gauges.get(hero), left, 0.05, "and after the respawn")
+	near(t.gauges.get(hero), left, 1e-6, "and after the respawn")
+	t.gauges.set(hero, 528)
+	world.run(0.3)
+	t.press(hero)
+	world.run(9 + 100)
+	t.press(hero)
+	equal(t.state(hero), "Normal", "ended by himself")
+	near(t.gauges.get(hero), 528 - 100 * 1.6, 0.1, "nothing more to pay after the minimum")
+end)
+
+scenario("no free aura: interrupted just before the end, or ended just after it", {}, function(t)
+	local world = t.world
+	local hero, foe = t.full("Hero", Vector3.new(0, 3, 0)), t.join("Foe", Vector3.new(10, 3, 0))
+	local locked = 0
+	for _ = 1, 5 do -- he resets his character at 7.9 s, comes back 5 s later and asks again
+		world.run(0.3)
+		t.press(hero)
+		world.run(7.9, function()
+			locked += if t.held(foe.Character) then 1 / 60 else 0
+		end)
+		hero.Character.Humanoid.Health = 0
+		world.run(5)
+		t.watch(world.spawn(hero, Vector3.new(0, 3, 0)))
+	end
+	equal(locked < 8, true, `one aura, not five: locked for {locked} s`)
+	t.gauges.set(hero, 528)
+	world.run(0.3)
+	t.press(hero)
+	world.run(9.1)
+	t.press(hero)
+	for _ = 1, 40 do -- ten seconds of hits at the highest rate that counts
+		t.damage.deal({ attacker = hero, target = foe.Character, amount = 1, kind = "Test" })
+		world.run(0.26)
+	end
+	t.press(hero)
+	equal(t.state(hero), "Normal", "cannot start again after a few hits")
 end)
 
 scenario("remote spam and wrong arguments", {}, function(t)
@@ -592,7 +664,8 @@ scenario("chaos: 6 players and 2 dummies, 5 minutes of random events", {}, funct
 		dummy.Humanoid.MaxHealth, dummy.Humanoid.Health = 1e6, 1e6
 		t.watch(dummy)
 	end
-	local heldSince, transformed, thrown, longest = {}, 0, 0, 0
+	local locks = t.combat.inner.locks
+	local heldAt, transformed, thrown = {}, 0, 0
 	for tick = 1, 300 * 60 do
 		if random.next() < 0.05 then
 			local i = math.floor(random.next() * 6) + 1
@@ -626,10 +699,14 @@ scenario("chaos: 6 players and 2 dummies, 5 minutes of random events", {}, funct
 			equal(held and fallen, false, "never locked and thrown at once")
 			equal(model.HumanoidRootPart.Anchored, held, "anchored exactly while locked")
 			if held then
-				heldSince[model] = heldSince[model] or world.now
-				longest = math.max(longest, world.now - heldSince[model])
+				heldAt[model] = heldAt[model] or t.place(model)
+				equal((t.place(model) - heldAt[model]).Magnitude < 1, true, "a locked character stays where it is")
+				for token in locks[model].tokens do -- the sessions are the tokens: nobody is held by one that is over
+					equal(t.service.inner.sessions[token.player], token, "held by a living session")
+					equal(token.state, "Transforming", "and only during its 9 s")
+				end
 			else
-				heldSince[model] = nil
+				heldAt[model] = nil
 			end
 			if model.Humanoid.Health <= 0 then
 				equal(held or fallen, false, "the dead are let go")
@@ -642,7 +719,6 @@ scenario("chaos: 6 players and 2 dummies, 5 minutes of random events", {}, funct
 			transformed += if player:GetAttribute("TransformState") == "Transformed" then 1 else 0
 		end
 	end
-	equal(longest < 10.05, true, `longest lock {longest}`)
 	equal(transformed > 1000 and thrown > 1000, true, "the chaos really did something")
 end)
 
@@ -691,12 +767,158 @@ scenario("watchdog: a forgotten lock opens by itself", {}, function(t)
 	t.restored()
 end)
 
+scenario("the body of a thrown enemy: limbs collide, root does not", {}, function(t)
+	local world = t.world
+	for _, isUpgraded in { false, true } do
+		local character = t.join("Foe" .. tostring(isUpgraded), Vector3.new(0, 3, 0), isUpgraded).Character
+		local box = Mock.new("Part") -- added by the avatar settings when they ask for a single collider
+		box.Name, box.CanCollide, box.Parent = "CollisionPart", true, character
+		t.watch(character)
+		t.combat.ragdoll(character, 2, Vector3.new(75, 38, 0))
+		world.run(0.1) -- meanwhile the humanoid enters PlatformStanding and writes its own collisions
+		for _, part in character:GetChildren() do
+			if part:IsA("BasePart") then
+				equal(part.CanCollide, part.Name ~= "HumanoidRootPart" and part ~= box, `{part.Name} collides`)
+			end
+		end
+		local apart = {} -- what may never touch the root, which fills the torso
+		for _, item in character:GetDescendants() do
+			if item:IsA("NoCollisionConstraint") and item.Part0.Name == "HumanoidRootPart" then
+				apart[item.Part1.Name] = true
+			end
+		end
+		for _, part in character:GetChildren() do
+			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and part ~= box then
+				equal(apart[part.Name], true, `the root and {part.Name} ignore each other`)
+			end
+		end
+		world.run(2.1)
+		equal(t.fallen(character), false, "up again")
+		t.restored()
+	end
+end)
+
+scenario("SeaReturn moves a locked enemy, then the fighter", {}, function(t)
+	local world = t.world
+	local hero, foe = t.full("Hero", Vector3.new(0, 3, 0)), t.join("Foe", Vector3.new(10, 3, 0))
+	local atSpawn = t.join("AtSpawn", Vector3.new(400, 3, 0))
+	t.press(hero)
+	world.run(5)
+	t.move(foe.Character, Vector3.new(402, 7, 0))
+	world.run(1)
+	near((t.place(foe.Character) - Vector3.new(10, 3, 0)).Magnitude, 0, 1e-3, "the enemy is put back")
+	world.run(0.4, function() -- again and again, so that the search for enemies falls in between
+		t.move(hero.Character, Vector3.new(402, 7, 0))
+	end)
+	world.run(0.6)
+	near((t.place(hero.Character) - Vector3.new(0, 3, 0)).Magnitude, 0, 1e-3, "the fighter as well")
+	equal(t.held(atSpawn.Character), false, "nobody caught at the spawn")
+	equal(atSpawn.Character.Humanoid.Health, 100, "nor hurt")
+	world.run(2.1)
+	equal(t.fallen(foe.Character), true, "the shockwave still throws him")
+	world.run(3)
+	t.move(foe.Character, Vector3.new(402, 3, 0))
+	world.run(1)
+	equal(t.place(foe.Character).X, 402, "free, he can be moved again")
+end)
+
+scenario("enemies who come into the circle during the last second", {}, function(t)
+	local world = t.world
+	local hero, foe = t.full("Hero", Vector3.new(0, 3, 0)), t.join("Foe", Vector3.new(37, 3, 0))
+	local late, last = t.join("Late", Vector3.new(0, 3, 50)), t.join("Last", Vector3.new(0, 3, -50))
+	local inside = t.join("Inside", Vector3.new(-50, 3, 0))
+	t.press(hero)
+	world.run(8.02)
+	data[foe.Character].walk = Vector3.new(-16, 0, 0)
+	world.run(0.45)
+	equal(t.held(foe.Character), true, "held at the edge until the shockwave arrives")
+	t.move(inside.Character, Vector3.new(-5, 3, 0))
+	world.run(0.25)
+	equal(t.fallen(inside.Character), true, "thrown at once: the shockwave is already past him")
+	t.combat.ragdoll(late.Character, 3) -- already on the ground because of something else
+	t.move(late.Character, Vector3.new(0, 3, 12))
+	world.run(0.25)
+	t.move(last.Character, Vector3.new(0, 3, -12)) -- at the very end
+	world.run(0.1)
+	data[foe.Character].walk = nil
+	for _, player in { foe, inside, late, last } do
+		equal(player.Character.Humanoid.Health, 95, `{player.Name} is hurt once`)
+		equal(t.fallen(player.Character), true, `{player.Name} is thrown`)
+		equal(player.Character.HumanoidRootPart.AssemblyLinearVelocity.Magnitude > 40, true, `{player.Name} flies`)
+	end
+	equal(t.state(hero), "Transformed", "done")
+	world.run(4)
+	for _, player in { foe, inside, late, last } do
+		equal(player.Character.Humanoid.Health, 95, `{player.Name} is not hurt again`)
+	end
+end)
+
+scenario("a body whose position is not a number", {}, function(t)
+	local world = t.world
+	local cheater, hero = t.full("Cheater", Vector3.new(0, 3, 0)), t.full("Hero", Vector3.new(500, 3, 0))
+	local foe = t.join("Foe", Vector3.new(510, 3, 0))
+	local nan = 0 / 0
+	t.unwatch(cheater.Character)
+	cheater.Character.HumanoidRootPart.CFrame = roblox.CFrame.new(nan, nan, nan)
+	t.press(cheater)
+	equal(t.state(cheater), "Normal", "cannot start")
+	t.press(hero)
+	world.run(9.1)
+	equal(cheater.Character.Humanoid.Health, 100, "nor be caught from everywhere")
+	equal(foe.Character.Humanoid.Health, 95, "the others are")
+	equal(t.combat.ragdoll(cheater.Character, 1, Vector3.one), false, "nor thrown")
+end)
+
+scenario("where one may start: jump, edge, cliff, sea", {}, function(t)
+	local world = t.world
+	local function try(name, position, floors, water)
+		world.floors, world.water = floors or {}, water
+		local player = t.full(name, position)
+		t.press(player)
+		local y, state, notices = t.place(player.Character).Y, t.state(player), t.notices(player)
+		t.service.cancel(player)
+		world.leave(player)
+		return y, state, notices[#notices]
+	end
+	local y, state, notice = try("Falling", Vector3.new(0, 25, 0))
+	equal(state, "Normal", "too high above the ground")
+	equal(notice, "Impossible en plein vol : pose-toi d'abord.", "told why")
+	equal(y, 25, "left alone")
+	y, state = try("Roof", Vector3.new(0, 25, 0), { { from = -5, to = 5, y = 22 } })
+	equal(state, "Transforming", "on a roof")
+	equal(y, 25, "stays there")
+	y, state = try("Edge", Vector3.new(5.8, 13, 0), { { from = -5, to = 5, y = 10 } })
+	equal(state, "Transforming", "on the edge of a low roof")
+	equal(y, 13, "not sent to the ground beside it")
+	y, state = try("Fence", Vector3.new(0, 3, 0), { { from = 0.5, to = 0.8, y = 2.9 } })
+	equal(y, 3, "beside a low fence: not lifted on top of it")
+	y, state = try("Stairs", Vector3.new(0, 7, 0), { { from = 0.5, to = 5, y = 1 } })
+	equal(y, 3, "one step beside him is not an edge")
+	y, state = try("HighEdge", Vector3.new(5.8, 47, 0), { { from = -5, to = 5, y = 44 } })
+	equal(state, "Transforming", "on the edge of a cliff")
+	y, state = try("Diver", Vector3.new(0, 15, 0), nil, 8)
+	equal(state, "Normal", "in the air just above the sea, although the bottom is near")
+	y, state = try("Swimmer", Vector3.new(0, 9, 0), nil, 8)
+	equal(state, "Transforming", "swimming")
+	equal(y, 9, "at the surface")
+	y, state = try("UnderPier", Vector3.new(0, 9, 0), { { from = -5, to = 5, y = 14 } }, 8)
+	equal(state, "Transforming", "swimming under a pier")
+	equal(y, 9, "not sent to the bottom")
+	y, state = try("Pier", Vector3.new(0, 19, 0), { { from = -5, to = 5, y = 14 } }, 8)
+	equal(state, "Transforming", "jumping on a pier")
+	equal(y, 17, "put back on it, above the sea")
+	world.floors, world.water = {}, nil
+end)
+
 scenario("start in the middle of a jump, long server freeze", {}, function(t)
 	local world = t.world
 	local hero, enemy = t.full("Hero", Vector3.new(0, 9, 0)), t.join("Enemy", Vector3.new(20, 3, 0))
 	t.press(hero)
 	near(hero.Character.HumanoidRootPart.Position.Y, 3, 1e-4, "put on the ground")
-	world.run(7)
+	world.run(0.1)
+	t.move(hero.Character, Vector3.new(3, 9, 0)) -- a last message of his client, which did not know yet
+	world.run(6.9)
+	near((t.place(hero.Character) - Vector3.new(0, 3, 0)).Magnitude, 0, 1e-3, "and stays there")
 	world.step(4) -- the server hangs for 4 s
 	equal(t.state(hero), "Transformed", "complete")
 	equal(t.held(enemy.Character), false, "enemy free")

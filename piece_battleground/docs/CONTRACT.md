@@ -46,7 +46,7 @@ rig:Destroy()
 AvatarPose.new(character: Model): AvatarPose          -- the R15 avatar from 0 to 1 s: avatarPose:Update(t) ; avatarPose:Destroy() gives the joints back
 ```
 Fighter model facts: FBX of skinned meshes, 38 bones with R15 names plus `Root`, `TorsoVolume1-3`, `{Left,Right}ArmVolume1-3`, `{Left,Right}Fist1-4`, `Hat`, `JacketBack`, `SashTail1-3`, **and new** `{Left,Right}LegVolume1-3` (added by the ASSETS agent). Roblox bones cannot scale: a part swells when its volume bones move away from their centre bone (torso: `UpperTorso`; arm: `UpperArm`; fist: `Hand`; leg: `UpperLeg`). Rest pose = mid-air jump pose, left arm folded. After import each MeshPart may hold or share the Bones: collect every `Bone` under the model **by name**, a name can have several instances. The importer may turn or scale the model and give bones any rest orientation: work in character space (right +X, up +Y, forward −Z), detect the facing from the positions of the left and right arm bones, and convert through each bone's rest orientation. 9.4 studs high at scale 1 in the rest pose.
-Meshes: `Body_Torso, Head, Eyes, Teeth, Tongue, Hair, Arm_R_Transformed, Arm_L_Transformed, Leg_R_Transformed, Leg_L_Transformed, Jacket, Sash, Shorts, Fur_Cuffs, Rope_Necklace, Straw_Hat, Straw_Hat_Band, Ink_Body, Ink_Limbs, Ink_Clothes`, **and new** bare-skin twins lying 0.01 under the originals: `Arm_R_Bare, Arm_L_Bare, Leg_R_Bare, Leg_L_Bare, Torso_Bare`. Coating = the originals fade in (Transparency 1→0) over the bare twins; once at 0 the twins are hidden. Optional mesh missing → skip it.
+Meshes: `Body_Torso, Face, Eyes, Teeth, Tongue, Hair, Arm_R_Transformed, Arm_L_Transformed, Leg_R_Transformed, Leg_L_Transformed, Jacket, Sash, Shorts, Fur_Cuffs, Rope_Necklace, Straw_Hat, Straw_Hat_Band, Ink_Body, Ink_Limbs, Ink_Clothes`, **and new** bare-skin twins lying 0.01 under the originals: `Arm_R_Bare, Arm_L_Bare, Leg_R_Bare, Leg_L_Bare, Torso_Bare`. Coating = the originals fade in (Transparency 1→0) over the bare twins; once at 0 the twins are hidden. Optional mesh missing → skip it.
 ### Fx (EFFECTS agent), client only
 ```lua
 Fx.new(ctx: { character: Model, root: BasePart, rig: Rig?, isLocal: boolean, quality: number }): Fx
@@ -56,7 +56,7 @@ fx:Revert(at: CFrame)       -- puff when the avatar comes back; cleans itself
 fx:Destroy()                -- everything gone, at any moment
 fx:SetRig(rig)              -- the rig is created at 1 s
 ```
-`FxAssets` (after import) holds MeshParts `FX_*` (ring, swirls, dome...) and image carriers `TEX_*` whose `TextureID` is the uploaded picture to use in emitters and beams. `FxKit/Textures.luau` resolves a name to an id and falls back to built-in `rbxasset://` images.
+`FxAssets` (after import) holds MeshParts `FX_*` (ring, swirls, arch...) and image carriers `TEX_*` whose `TextureID` is the uploaded picture to use in emitters and beams. `FxKit/Textures.luau` resolves a name to an id and falls back to built-in `rbxasset://` images.
 ### Server modules (also the base of the coming attacks)
 ```lua
 GaugeService.add(player, amount) / get / set / onHit(attacker: Player?, victim: Player?, info)   -- regeneration rules

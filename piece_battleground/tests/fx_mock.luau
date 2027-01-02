@@ -6,9 +6,16 @@ local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 local serde = require("@lune/serde")
 
-local Vector3, CFrame, Color3, Enum = roblox.Vector3, roblox.CFrame, roblox.Color3, roblox.Enum
+local Vector3, Color3, Enum = roblox.Vector3, roblox.Color3, roblox.Enum
+-- CFrame.lookAt of lune looks at the mirror image of the target; in Roblox the front (-Z) looks at the target itself.
+local CFrame = setmetatable({
+	lookAt = function(at, target)
+		local look = (target - at).Unit
+		return roblox.CFrame.new(at) * roblox.CFrame.fromOrientation(math.asin(look.Y), math.atan2(-look.X, -look.Z), 0)
+	end,
+}, { __index = roblox.CFrame })
 local TOOLS = process.env.TOOLS or "/tmp/claude-0/s/791550625914/scratchpad/tools"
-local mock = {}
+local mock = { CFrame = CFrame }
 
 local classes = {} -- class -> { super, members }
 for _, class in serde.decode("json", fs.readFile(TOOLS .. "/api.json")).Classes do
@@ -41,8 +48,8 @@ end
 
 local DEFAULTS = {
 	ParticleEmitter = { Enabled = true, Rate = 20, Lifetime = roblox.NumberRange.new(5, 10), Brightness = 1, Drag = 0, Acceleration = Vector3.zero, Transparency = roblox.NumberSequence.new(0), Size = roblox.NumberSequence.new(1), Speed = roblox.NumberRange.new(5), Rotation = roblox.NumberRange.new(0), RotSpeed = roblox.NumberRange.new(0), SpreadAngle = roblox.Vector2.new(0, 0), Color = roblox.ColorSequence.new(Color3.new(1, 1, 1)), ZOffset = 0 },
-	Beam = { Enabled = true }, Part = { Size = Vector3.new(4, 1, 2), CFrame = CFrame.new(), Transparency = 0 }, MeshPart = { Size = Vector3.one, CFrame = CFrame.new(), Transparency = 0, TextureID = "" },
-	Attachment = { WorldCFrame = CFrame.new() }, Decal = { Transparency = 0 }, Highlight = { Enabled = true },
+	Beam = { Enabled = true, TextureSpeed = 1, TextureLength = 1, CurveSize0 = 0, CurveSize1 = 0, Brightness = 1 }, Part = { Size = Vector3.new(4, 1, 2), CFrame = CFrame.new(), Transparency = 0 }, MeshPart = { Size = Vector3.one, CFrame = CFrame.new(), Transparency = 0, TextureID = "" },
+	Attachment = { WorldCFrame = CFrame.new() }, Decal = { Transparency = 0 }, PointLight = { Enabled = true, Brightness = 1 },
 }
 
 function mock.world(options)
@@ -335,10 +342,10 @@ function mock.world(options)
 	-- what the import leaves in the place. lying: shapes with Z up, as some importers give them
 	function world.import(lying)
 		local assets = new("Folder", { Name = "FxAssets" })
-		for name, size in { Ring = Vector3.new(10, 0.26, 10), Wall = Vector3.new(10.68, 1.99, 10.63), Pulse = Vector3.new(4.1, 0.32, 3.9), Lens = Vector3.new(10, 0.8, 10), SwirlR = Vector3.new(4.14, 5.01, 3.45), SwirlL = Vector3.new(4.14, 5.01, 3.45), PuffA = Vector3.new(8.6, 8.34, 8.6), PuffB = Vector3.new(8.53, 7.62, 8.96), RockA = Vector3.new(1.48, 1.12, 1.14), RockB = Vector3.new(1.55, 1.18, 1.28) } do
+		for name, size in { Ring = Vector3.new(10, 0.26, 10), Wall = Vector3.new(10.68, 1.99, 10.63), Pulse = Vector3.new(9.95, 0.12, 9.81), Lens = Vector3.new(9.87, 5, 0.06), SwirlR = Vector3.new(1.08, 5, 0.53), SwirlL = Vector3.new(1.08, 5, 0.53), PuffA = Vector3.new(8.6, 8.34, 8.6), PuffB = Vector3.new(8.53, 7.62, 8.96), RockA = Vector3.new(1.48, 1.12, 1.14), RockB = Vector3.new(1.55, 1.18, 1.28) } do
 			new("MeshPart", { Name = "FX_" .. name, Size = if lying then Vector3.new(size.X, size.Z, size.Y) * 2 else size, TextureID = "rbxassetid://9" }).Parent = assets
 		end
-		for _, name in { "Smoke", "Dust", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White" } do
+		for _, name in { "Smoke", "Dust", "DustB", "Trunk", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White" } do
 			new("MeshPart", { Name = "TEX_" .. name, TextureID = "TEX_" .. name }).Parent = assets
 		end
 		assets.Parent = shared
@@ -360,6 +367,7 @@ function mock.world(options)
 		for _, name in { "Arm_R_Transformed", "Arm_L_Transformed", "Leg_R_Transformed", "Leg_L_Transformed" } do
 			new("MeshPart", { Name = name }).Parent = rig.model
 		end
+		new("MeshPart", { Name = "Ink_Limbs", Color = Color3.fromRGB(22, 13, 16), Material = Enum.Material.SmoothPlastic }).Parent = rig.model
 		rig.model.Parent = workspace
 		function rig.Point(_, name)
 			assert(not rig.dead, "Point after Destroy")
@@ -382,7 +390,7 @@ function mock.world(options)
 	end
 
 	function world.dump()
-		local out = { time = world.now, camera = { world.camera.CFrame:GetComponents() }, particles = {}, beams = {}, parts = {} }
+		local out = { time = world.now, camera = { world.camera.CFrame:GetComponents() }, fov = world.camera.FieldOfView, particles = {}, beams = {}, parts = {} }
 		local function at(sequence, x)
 			local keys = sequence.Keypoints
 			for i = 1, #keys - 1 do
@@ -398,9 +406,11 @@ function mock.world(options)
 			table.insert(out.particles, { name = e.Name, texture = e.Texture, at = { p.at.X, p.at.Y, p.at.Z }, velocity = { p.velocity.X, p.velocity.Y, p.velocity.Z }, size = at(e.Size, x), alpha = 1 - math.clamp(at(e.Transparency, x), 0, 1), turn = p.turn + p.spin * (world.now - p.born), frame = if e._data.FlipbookLayout then math.min(math.floor(x * 16), 15) else -1, color = { c.R, c.G, c.B }, along = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityParallel", z = e.ZOffset, glow = e.LightEmission, bright = e.Brightness })
 		end
 		for _, item in workspace:GetDescendants() do
-			if item:IsA("Beam") and item.Enabled then
+			if item:IsA("Beam") and item.Enabled and item.Width0 + item.Width1 > 0.02 then
 				local a, b, c = item.Attachment0.WorldCFrame, item.Attachment1.WorldCFrame, item.Color.Keypoints[1].Value
-				table.insert(out.beams, { texture = item.Texture, a = { a:GetComponents() }, b = { b:GetComponents() }, curve = { item.CurveSize0 or 0, item.CurveSize1 or 0 }, width = { item.Width0, item.Width1 }, alpha = 1 - item.Transparency.Keypoints[1].Value, face = item.FaceCamera, color = { c.R, c.G, c.B }, wrap = item.TextureMode ~= Enum.TextureMode.Stretch and item.TextureLength or 0 })
+				table.insert(out.beams, { texture = item.Texture, a = { a:GetComponents() }, b = { b:GetComponents() }, curve = { item.CurveSize0, item.CurveSize1 }, width = { item.Width0, item.Width1 }, alpha = 1 - item.Transparency.Keypoints[1].Value, face = item.FaceCamera, color = { c.R, c.G, c.B }, wrap = item.TextureMode ~= Enum.TextureMode.Stretch and item.TextureLength or 0, slide = item.TextureSpeed * world.now % 1, bright = item.Brightness })
+			elseif item.Name == "Ink_Limbs" then
+				out.edge = { item.Color.R, item.Color.G, item.Color.B }
 			elseif item:IsA("BasePart") and rawget(item, "_parent") ~= character and item.Name ~= "Hub" and item ~= terrain then
 				local decal = item:FindFirstChildWhichIsA("Decal")
 				if item.Transparency < 0.99 and item._data.Color then
@@ -408,8 +418,8 @@ function mock.world(options)
 				elseif decal and decal.Transparency < 0.99 then
 					table.insert(out.parts, { name = "Decal", frame = { item.CFrame:GetComponents() }, size = { item.Size.X, item.Size.Y, item.Size.Z }, alpha = 1 - decal.Transparency, color = { 1, 1, 1 }, texture = decal.Texture, material = "Decal" })
 				end
-			elseif item:IsA("Highlight") and item.Enabled then
-				table.insert(out.parts, { name = "Rim", part = item.Adornee.Name, alpha = 1 - item.OutlineTransparency })
+			elseif item:IsA("PointLight") and item.Enabled then
+				out.light = item.Brightness
 			end
 		end
 		return out

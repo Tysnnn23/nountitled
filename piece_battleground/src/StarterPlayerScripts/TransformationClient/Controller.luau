@@ -14,6 +14,7 @@ local Config = require(Shared.Config)
 local Timeline = require(Shared.Timeline)
 
 local CameraRig = require(script.Parent.CameraRig)
+local Sounds = require(script.Parent.Sounds)
 local View = require(script.Parent.View)
 
 local Controller = {}
@@ -26,6 +27,8 @@ local settings = UserSettings():GetService("UserGameSettings") :: UserGameSettin
 type Watched = { view: View.View, landed: number? }
 local shown: { [Player]: Watched } = {}
 local camera = CameraRig.new(player)
+local stock: Sound? = nil
+local links: { RBXScriptConnection } = {}
 
 local function quality(): number -- 1 low, 2 medium, 3 high; same rule as the island ambience
 	local forced = player:GetAttribute("VfxQ")
@@ -142,8 +145,7 @@ local function step(dt: number)
 	if view and not view.revert and not view.isOver then
 		local subject = view.subject
 		local t = now - subject.start
-		local scene = if t < Timeline.DURATION then { root = subject.root, humanoid = subject.humanoid, t = t } else nil
-		camera:Update(dt, scene, if view.rig then subject.humanoid else nil, t, felt)
+		camera:Update(dt, { root = subject.root, humanoid = subject.humanoid, t = t }, if view.rig then subject.humanoid else nil, t, felt)
 	else
 		camera:Update(dt, nil, nil, 0, felt)
 	end
@@ -156,9 +158,13 @@ local function step(dt: number)
 	end
 end
 
--- Meshes and pictures in memory before the first transformation, so that nothing pops in.
+-- Meshes, pictures and sound in memory before the first transformation, so that nothing pops in or starts late.
 local function preload()
-	local wanted = {}
+	local wanted: { Instance } = {}
+	stock = Sounds.stock()
+	if stock then
+		table.insert(wanted, stock)
+	end
 	for _, name in { Config.FighterName, Config.FxAssetsName } do
 		local item = Shared:WaitForChild(name, 20)
 		if item then
@@ -171,9 +177,15 @@ local function preload()
 end
 
 function Controller.start()
-	RunService:BindToRenderStep(UNDO, Enum.RenderPriority.Camera.Value - 1, function()
+	RunService:BindToRenderStep(UNDO, Enum.RenderPriority.Input.Value - 1, function()
 		camera:Undo()
 	end)
+	table.insert(links, RunService.PreSimulation:Connect(function()
+		camera:Show(false)
+	end))
+	table.insert(links, RunService.PostSimulation:Connect(function()
+		camera:Show(true)
+	end))
 	RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 1, step)
 	task.spawn(preload)
 end
@@ -182,8 +194,15 @@ end
 function Controller.stop()
 	RunService:UnbindFromRenderStep(UNDO)
 	RunService:UnbindFromRenderStep(STEP)
+	for _, link in links do
+		link:Disconnect()
+	end
+	table.clear(links)
 	for who in shown do
 		drop(who)
+	end
+	if stock then
+		stock:Destroy()
 	end
 	camera:Destroy()
 end

@@ -136,7 +136,7 @@ class Body:
         material, fade = unlit(item.name, images[0] if images else None, outline=item.name.startswith("Ink"))
         mesh.materials.clear()
         mesh.materials.append(material)
-        self.fade[item.name] = (item, fade)
+        self.fade["Face" if item.name == "Head" else item.name] = (item, fade)  # older model files name the mesh like its bone
         self.parts.append((item, points, weights, names))
 
     def box(self, name):
@@ -174,7 +174,7 @@ class Body:
             if item.name.startswith(("Leg", "Fur")):
                 low = min(low, posed[:, 1].min())
         for name, (item, fade) in self.fade.items():
-            clear = frame["clear"].get(name, 0)
+            clear = frame["clear"].get(name, 1)  # not in the list: no longer in the model
             item.hide_render = clear >= 0.999 or not frame.get("seen", True)
             if not name.startswith("Ink"):
                 fade.default_value = clear

@@ -12,12 +12,12 @@ export type Picture = { id: string, isSheet: boolean, isOwn: boolean } -- isShee
 local PARTICLES = "rbxasset://textures/particles/"
 local PUFF, SOFT, STAR, RING = PARTICLES .. "smoke_main.dds", PARTICLES .. "explosion01_implosion_main.dds", PARTICLES .. "sparkles_main.dds", PARTICLES .. "explosion01_shockwave_main.dds"
 local BUILT_IN: { [string]: string } = {
-	Smoke = PUFF, Dust = PUFF, CurlR = PUFF, CurlL = PUFF,
-	RibbonA = SOFT, RibbonB = SOFT, Whip = SOFT, Wind = SOFT,
+	Smoke = PUFF, Dust = PUFF, DustB = PUFF, CurlR = PUFF, CurlL = PUFF,
+	Trunk = SOFT, RibbonA = SOFT, RibbonB = SOFT, Whip = SOFT, Wind = SOFT,
 	Glow = SOFT, Ink = SOFT, Ember = SOFT, Flash = STAR, Shock = SOFT,
 	Crack = RING, CrackStrip = SOFT,
 }
-local SHEETS: { [string]: boolean } = { Smoke = true, Dust = true, CurlR = true, CurlL = true }
+local SHEETS: { [string]: boolean } = { Smoke = true, Dust = true, DustB = true, CurlR = true, CurlL = true }
 
 local found: { [string]: Picture } = {}
 local warned = false

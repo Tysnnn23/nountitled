@@ -2,7 +2,7 @@
 -- effects that sometimes break. At the end nothing is left and every avatar is exactly as before.   lune run tests/client_life
 local roblox = require("@lune/roblox")
 local Mock = require("./client_mock")
-local Vector3, CFrame = roblox.Vector3, Mock.CFrame
+local Vector3, CFrame, Enum = roblox.Vector3, Mock.CFrame, Mock.Enum
 
 local passed = 0
 local function check(isTrue, what)
@@ -39,11 +39,13 @@ local function counted(kind)
 	return self
 end
 local Rig = {}
+local last -- the last body made
 function Rig.new(template, character)
 	check(template.Name == "Fighter" and character:IsA("Model"), "Rig.new arguments")
 	risk("Rig.new")
 	local self = counted("Rig")
 	self.landed, self.alpha, self.last = 0, 1, -1
+	last = self
 	function self:Transformation(t, dt)
 		check(not self.isGone and dt > 0 and t >= 1 and t <= 9 and t >= self.last, `t goes forward in the body: {t}`)
 		self.last = t
@@ -53,14 +55,15 @@ function Rig.new(template, character)
 	function self:Transformed(dt, motion)
 		check(not self.isGone and self.last == 9, "the last state is reached before the idle")
 		check(motion.speed == motion.speed and type(motion.grounded) == "boolean", "motion")
+		self.grounded = motion.grounded
 		risk("Transformed")
 	end
 	function self:SetVisible(alpha)
 		check(alpha >= 0 and alpha <= 1, "alpha")
 		self.alpha = alpha
 	end
-	function self:Point()
-		return CFrame.identity
+	function self:Point(name)
+		return character.HumanoidRootPart.CFrame * CFrame.new(0, if name == "Head" then 4 else 0, -1)
 	end
 	return self
 end
@@ -124,6 +127,7 @@ local function picture(character) -- everything visible about an avatar
 		end
 	end
 	table.insert(lines, tostring(character.Humanoid.CameraOffset))
+	table.insert(lines, tostring(character.Humanoid.DisplayDistanceType))
 	table.sort(lines)
 	return table.concat(lines, "\n")
 end
@@ -146,9 +150,12 @@ end
 local function nothingLeft(what)
 	check(alive.Rig == 0 and alive.Fx == 0 and alive.AvatarPose == 0, `{what}: {alive.Rig} bodies, {alive.Fx} effects, {alive.AvatarPose} poses left`)
 	for _, item in client.game:GetDescendants() do
-		check(not item:IsA("Sound"), what .. ": a sound is left")
+		check(not item:IsA("Sound") or item.Parent == client.game.SoundService, what .. ": a sound is left")
+		check(not item:IsA("BillboardGui"), what .. ": a name is left")
 	end
 end
+
+check(#client.preloaded == 2 and client.preloaded[1].SoundId == "rbxassetid://123", "the sound and the model are loaded before they are needed")
 
 -- 1. the normal course, for the local player ------------------------------------------------------------------------------
 local me = client.player
@@ -179,13 +186,53 @@ frames(3)
 local bent = (client.camera.CFrame.Position - client.look.Position).Magnitude
 check(bent > 3 and client.camera.CameraType == roblox.Enum.CameraType.Custom, "the camera films without changing its type")
 frames(5)
-check((client.camera.CFrame.Position - client.look.Position).Magnitude < 1e-5 and client.camera.FieldOfView == 70, "player's camera after 9 s")
-check(client.drift < 1e-5, `the camera scripts always read their own frame: {client.drift}`)
 check(math.abs(body.Humanoid.CameraOffset.Y - 0.25 - Config.Look.CameraHeight) < 1e-4, "camera raised")
 check(calls.final == 1, "effects reached 9 exactly once")
+check(body.HumanoidRootPart:FindFirstChild("FighterName") == nil, "nobody sees his own name")
 me:SetAttribute("TransformState", "Transformed")
-frames(20)
+
+-- released: he walks and turns, and the player turns his own camera, while the one of the shot comes back
+local root = body.HumanoidRootPart
+local stand, view, focus = root.CFrame, client.look, client.focus
+check((client.camera.CFrame.Position - view.Position).Magnitude > 5, "the camera is still on its way at the release")
+local previous = client.camera.CFrame - stand.Position
+for i = 1, 120 do
+	local at = stand.Position + Vector3.new(16 * i / 60, 0, 0)
+	root.CFrame = CFrame.new(at) * CFrame.Angles(0, -math.pi / 2 * math.min(i / 8, 1), 0)
+	local turned = CFrame.Angles(0, math.rad(i / 2), 0) * CFrame.Angles(math.rad(-15), 0, 0)
+	client.focus = CFrame.new(at + Vector3.new(0, 2, 0))
+	client.look = client.focus * turned * CFrame.new(0, 0, 12.5)
+	client.frame(1 / 60)
+	local now = client.camera.CFrame - at
+	local moved, rotated = (now.Position - previous.Position).Magnitude * 60, math.deg(math.acos(math.min(now.LookVector:Dot(previous.LookVector), 1))) * 60
+	check(i == 1 or moved < 45 and rotated < 140, `follows him without a jump: {moved} studs/s, {rotated} deg/s, {i / 60} s after the release`)
+	previous = now
+end
+check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, "the player's camera again")
+check(client.drift < 1e-5, `the controls, the camera scripts and the physics always find their own frame: {client.drift}`)
+root.CFrame, client.look, client.focus = stand, view, focus
+frames(18)
 check(alive.Rig == 1 and alive.Fx == 1 and isHidden(body), "stays transformed")
+
+-- in the air, in the sea, on a ladder
+check(last.grounded, "on the ground")
+client.ground = false
+frames(0.3)
+check(not last.grounded, "in the air")
+client.sea = -4 -- below the feet
+frames(0.3)
+check(not last.grounded, "above the sea is in the air")
+client.sea = 4 -- the centre of the body is at 3: under the surface
+frames(0.3)
+check(last.grounded, "a swimmer does not fall")
+client.sea = nil
+client.near = { Mock.make("Part", "Wall") }
+frames(0.3)
+check(not last.grounded, "a wall does not hold")
+table.insert(client.near, Mock.make("TrussPart", "Ladder"))
+frames(0.3)
+check(last.grounded, "a climber does not fall")
+client.ground, client.near = true, {}
 stop(me)
 frames(0.1)
 check(calls.revert == 1 and isHidden(body), "the puff first")
@@ -199,7 +246,7 @@ check(#client.warnings == 0, "no warning: " .. table.concat(client.warnings, "; 
 -- 2. camera option, walls, cancel in the middle -------------------------------------------------------------------------------
 me:SetAttribute("CameraEffects", false)
 start(me)
-for _ = 1, 9 * 60 do
+for _ = 1, 11 * 60 do
 	client.frame(1 / 60)
 	check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, "option: the camera is never touched")
 end
@@ -217,7 +264,7 @@ client.walls = function(from, direction, length) -- a wall at x = 5, a ceiling a
 	return if nearest < length then math.max(nearest, 0) else nil
 end
 start(me)
-for i = 1, 9 * 60 do
+for i = 1, 11 * 60 do
 	client.frame(1 / 60)
 	local at = client.camera.CFrame.Position
 	check(at.X < 5 and at.Y < 12 and at.Y > 0, `inside the walls at {i / 60} s: {at}`)
@@ -227,15 +274,15 @@ stop(me)
 frames(4)
 start(me)
 frames(4)
-local previous = client.camera.CFrame.Position
+local eye = client.camera.CFrame.Position
 stop(me)
 for _ = 1, 90 do
 	client.frame(1 / 60)
 	local now = client.camera.CFrame.Position
-	check((now - previous).Magnitude < 2.2, `a cancel never makes the camera jump: {(now - previous).Magnitude}`)
-	previous = now
+	check((now - eye).Magnitude < 1.2, `a cancel never makes the camera jump: {(now - eye).Magnitude}`)
+	eye = now
 end
-check((previous - client.look.Position).Magnitude < 1e-5, "camera back after a cancel")
+check((eye - client.look.Position).Magnitude < 1e-5, "camera back after a cancel")
 frames(3)
 nothingLeft("after a cancel")
 check(picture(body) == before, "avatar as before after a cancel")
@@ -278,7 +325,7 @@ frames(0.05)
 trouble = 0
 frames(1)
 check(not isHidden(body) and alive.Rig == 0, "the body broke: the avatar is shown again at once")
-frames(6)
+frames(7)
 check((client.camera.CFrame.Position - client.look.Position).Magnitude < 1e-5, "and the camera still comes back")
 stop(me)
 frames(5)
@@ -299,6 +346,74 @@ stop(me)
 frames(5)
 nothingLeft("after broken effects")
 check(picture(body) == before, "avatar as before after errors")
+
+-- the name and the health of another player, above the fighter instead of inside him ------------------------------------------------------
+local Distance, Bar = Enum.HumanoidDisplayDistanceType, Enum.HumanoidHealthDisplayType
+local friend = Mock.make("Player", "Ami", client.game.Players, { DisplayName = "Le Brave" })
+Mock.make("Backpack", "Backpack", friend)
+local theirs = client.character(friend)
+local human = theirs.Humanoid
+human.DisplayDistanceType, human.HealthDisplayType = Distance.Viewer, Bar.DisplayWhenDamaged
+human.NameDisplayDistance, human.HealthDisplayDistance, human.MaxHealth = 100, 50, 100
+local asBefore = picture(theirs)
+local function tag()
+	return theirs.HumanoidRootPart:FindFirstChild("FighterName")
+end
+start(friend)
+frames(0.9)
+check(not tag() and human.DisplayDistanceType == Distance.Viewer, "the default name as long as the avatar is there")
+frames(1)
+check(tag() and tag().Enabled and human.DisplayDistanceType == Distance.None, "one name only, ours")
+check(tag().Label.Text == "Le Brave" and tag().Label.Visible and not tag().Health.Visible, "the same name, no bar at full health")
+check(tag().StudsOffsetWorldSpace.Y > 5 and math.abs(tag().StudsOffsetWorldSpace.Z + 1) < 1e-5, "above the head of the fighter")
+human.Health = 25
+frames(0.1)
+check(tag().Health.Visible and tag().Health.Fill.Size.X.Scale == 0.25, "a bar when hurt")
+theirs.HumanoidRootPart.CFrame = CFrame.new(0, 3, -70)
+frames(0.1)
+check(tag().Enabled and not tag().Health.Visible, "each at its own distance")
+theirs.HumanoidRootPart.CFrame = CFrame.new(0, 3, -150)
+frames(0.1)
+check(not tag().Enabled, "too far")
+theirs.HumanoidRootPart.CFrame = CFrame.new(0, 3, 0)
+human.NameDisplayDistance, human.HealthDisplayType = 0, Bar.AlwaysOff
+frames(0.1)
+check(not tag().Enabled, "a name hidden by the game stays hidden")
+human.NameDisplayDistance, human.HealthDisplayType, human.Health = 100, Bar.DisplayWhenDamaged, 100
+stop(friend)
+frames(0.7)
+check(not tag() and picture(theirs) == asBefore, "the default name is back with the avatar")
+frames(4)
+start(friend, 12)
+frames(0.3)
+check(tag(), "late joiner")
+trouble = 1
+frames(0.05)
+trouble = 0
+check(not tag() and picture(theirs) == asBefore, "the body broke: the default name is back")
+stop(friend)
+frames(5)
+start(friend, 12)
+frames(0.3)
+human.Health = 0 -- the server ends it
+stop(friend)
+frames(5)
+check(not tag() and picture(theirs) == asBefore, "the default name is back after a death")
+human.Health, human.DisplayDistanceType = 100, Distance.None
+start(friend, 12)
+frames(0.3)
+check(isHidden(theirs) and not tag(), "no name at all: nothing to move")
+stop(friend)
+frames(5)
+check(human.DisplayDistanceType == Distance.None, "and still none")
+human.DisplayDistanceType = Distance.Viewer
+start(friend, 12)
+frames(0.3)
+theirs:Destroy()
+friend:Destroy()
+frames(0.1)
+nothingLeft("after a player who left")
+table.clear(client.warnings)
 
 -- 5. storms -------------------------------------------------------------------------------------------------------------------------
 local players = client.game.Players
@@ -353,7 +468,7 @@ local function storm(seconds, risky)
 					who.Character:Destroy()
 				end
 				who:Destroy()
-				table.remove(others, index - 1)
+				table.remove(others, table.find(others, who)) -- not by index: several may leave in the same frame
 			end
 		end
 		client.frame(1 / math.random(20, 90))
@@ -381,6 +496,7 @@ start(me, 3)
 frames(1)
 Controller.stop()
 nothingLeft("after stop")
+check(client.game.SoundService:FindFirstChild("TransformationSoundReady") == nil, "the spare sound is gone")
 check(picture(me.Character) == pictures[me.Character], "avatar as before after stop")
 check(next(client.bound) == nil and Mock.connections == quiet, `no connection left: {Mock.connections - quiet}`)
 print(`client_life: {passed} checks ok, {#client.warnings} kinds of provoked errors contained`)

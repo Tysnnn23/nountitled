@@ -1,7 +1,8 @@
 --!strict
--- The camera of the 9 seconds. The player's own camera keeps running underneath, always in its normal mode: each frame
--- its frame is put back before the camera scripts run (Undo), then bent towards the shot of the moment (Update). When
--- the weight is 0 what is shown IS the player's camera, so there is nothing to restore and no way to stay stuck.
+-- The camera of the 9 seconds: it goes round to the face in the first instants, stays there until the shockwave, and
+-- comes back slowly, a little after the release. The player's own camera keeps running underneath, always in its normal
+-- mode: each frame its frame is put back before the control and camera scripts run (Undo), then bent towards the shot of
+-- the moment (Update). When the weights are 0 what is shown IS the player's camera: nothing to restore, no way to stay stuck.
 -- The player attribute "CameraEffects" = false, the reduced motion setting or a headset turn the shots and shakes off.
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -15,11 +16,13 @@ local World = require(script.Parent.World)
 local CameraRig = {}
 CameraRig.__index = CameraRig
 
--- weight: 0 = player's camera, 1 = shot. front: 0 = side of the player's camera, 1 = facing the fighter.
+-- turn: how much of the way round is done, 0 = the side of the player's camera, 1 = the side of the shot; weight: the same
+-- for the rest of the framing. angle: degrees between the camera and straight in front of him, + on the side of his left arm.
 -- height: aimed point, from the feet. pitch: degrees, + seen from above. fov: added to the player's. tremor: 0..1.
 export type Shot = {
+	turn: number,
 	weight: number,
-	front: number,
+	angle: number,
 	height: number,
 	distance: number,
 	pitch: number,
@@ -34,11 +37,14 @@ type Fields = {
 	camera: Camera?, -- the one bent during this frame
 	plain: CFrame,
 	plainFov: number,
-	scene: Scene?, -- kept a moment after the end, while the shot fades
-	feet: CFrame,
-	presence: number, -- 0..1: how much of the sequence is allowed in, for late starts and cancels
-	side: number,
+	bent: CFrame,
+	bentFov: number,
+	scene: Scene?, -- kept a moment after a cancel, while the shot fades
+	feet: CFrame, -- looks where he looked while he was held: the walk that follows must not turn the shot
+	since: number, -- time of the sequence when this client first saw it
+	presence: number, -- 0..1: how much of it is allowed in, for cancels
 	yaw: number, -- of the player's camera around the character, without jumps
+	sweep: number, -- way round between the two cameras when the return begins, in radians
 	squeeze: number, -- studs taken off the distance because of a wall
 	kick: number,
 	kickAge: number,
@@ -50,9 +56,11 @@ export type CameraRig = typeof(setmetatable({} :: Fields, CameraRig))
 
 local smooth = Timeline.smooth
 local OPTION = "CameraEffects"
-local HAND_BACK = 8.92 -- the player's own camera is fully back
-local FRONT = math.pi - math.rad(32) -- the shot is taken from three quarters, on the side where the camera already is
-local ENTER, LEAVE = 0.6, 0.5 -- seconds, late start and cancel
+local ARRIVE, ENTER = 0.8, 0.7 -- in front of him before the smoke of the swap; shortest way in, for who starts late
+local TURN_BACK, WIDE_END, FRAME_BACK = 8.2, 8.6, 9.5 -- it starts to go round again; the wide shot ends; only the way round is left
+local CORNER = 37 -- degrees from the front: where the camera arrives, and where it leaves from
+local SOFT = 0.2 -- share of a move spent to start, and to stop
+local LEAVE = 0.9 -- seconds, cancel
 local BALL = 0.45 -- radius swept to stay out of the walls
 local LIFT_START, LIFT_END = 6, 8.2
 
@@ -94,25 +102,43 @@ local function read(curve: Track, t: number): number
 	return values[#values]
 end
 
--- 0-3 slow push-in and orbit; 3-5 low and close on the fists; 5-7 back to see the bounces; 7-8 settles; 8 the shockwave.
+-- 0 to 1 at a steady speed, with a soft start and a soft end.
+local function glide(a: number, b: number, t: number): number
+	local x = math.clamp((t - a) / (b - a), 0, 1)
+	local rest = math.min(x, 1 - x)
+	local share = if rest < SOFT then rest * rest / (2 * SOFT * (1 - SOFT)) else (rest - SOFT / 2) / (1 - SOFT)
+	return if x < 0.5 then share else 1 - share
+end
+
+-- 1-3 the growth, from slightly below; 3-5 close on the fists and the arms; 5-7 back to see the bounces; 7-8 slow push in
+-- from a low angle; 8 back at once for the shockwave.
 local TRACKS = {
-	front = track(0, 0, 1, 0.1, 3, 0.72, 4.2, 1, 5.1, 1, 7, 0.78, 8, 0.62, 9, 0.62),
-	height = track(0, 3.2, 1, 3.5, 3, 4.1, 4.3, 3.8, 5.1, 4, 6.3, 5.2, 9, 5.4),
-	distance = track(0, 11.5, 1, 10.6, 3, 9.6, 4.3, 8.4, 5.1, 8.6, 6.3, 13.5, 7, 14.5, 8, 13, 8.25, 16, 9, 16),
-	pitch = track(0, 9, 1, 6, 3, -2, 4.3, -12, 5.1, -10, 6.5, 2, 7.2, 5, 9, 7),
-	roll = track(0, 0, 3, 1.5, 4.5, 3, 6.2, -1, 7.5, 0, 9, 0),
-	fov = track(0, 0, 1, -2, 3, -7, 4.3, -11, 5.1, -9, 6.4, 0, 7.96, -4, 8.13, 15, 8.45, 7, HAND_BACK, 0, 9, 0),
+	angle = track(0, CORNER, 0.8, CORNER, 1.8, 22, 3, 21, 4.2, 28, 5.2, 30, 6.5, 22, 7.2, 25, 7.95, 17, 8.4, CORNER),
+	height = track(0, 3.2, 0.8, 3.3, 1.5, 3.7, 3, 4.1, 4.3, 4.2, 5.1, 4.3, 6.3, 5, 7.2, 5, 7.95, 4.9, 8.2, 4.4),
+	distance = track(0, 9, 0.75, 7.9, 1.1, 10.8, 1.4, 10.8, 2.2, 9, 3, 8.8, 3.8, 8.5, 4.6, 8.9, 6.3, 12.6, 7, 12.4, 7.97, 9.6, 8.22, 15, 8.6, 16),
+	pitch = track(0, 12, 0.8, 12, 1.5, 0, 2.2, -7, 4.3, -11, 5.1, -9, 6.3, -2, 7, -4, 7.95, -13, 8.22, 16, 8.6, 17),
+	roll = track(0, 0, 3, -1.5, 4.5, -2.5, 6.2, 1, 7.9, -2, 8.2, 0),
+	fov = track(0, 0, 0.8, -4, 3, -7, 4.3, -9, 5.1, -8, 6.4, -2, 7, -2, 7.97, -6, 8.15, 19, 8.6, 17),
 }
 
-function CameraRig.shot(t: number): Shot
+-- When the player's camera is fully back. sweep: radians to go round; half a turn takes longer than the rest of the framing.
+function CameraRig.finish(sweep: number): number
+	return math.max(TURN_BACK + sweep / (math.rad(Config.Look.CameraReturn) * (1 - SOFT)), FRAME_BACK)
+end
+
+-- since: time at which the camera left the player's; sweep: see finish.
+function CameraRig.shot(t: number, since: number, sweep: number): Shot
+	local entry = glide(since, math.max(since + ENTER, ARRIVE), t)
+	local weight = entry * (1 - smooth(WIDE_END, FRAME_BACK, t))
 	return {
-		weight = smooth(0, 0.95, t) * (1 - smooth(8.08, HAND_BACK, t)),
-		front = read(TRACKS.front, t),
+		turn = entry * (1 - glide(TURN_BACK, CameraRig.finish(sweep), t)),
+		weight = weight,
+		angle = read(TRACKS.angle, t),
 		height = read(TRACKS.height, t),
 		distance = read(TRACKS.distance, t),
 		pitch = read(TRACKS.pitch, t),
 		roll = read(TRACKS.roll, t),
-		fov = read(TRACKS.fov, t),
+		fov = read(TRACKS.fov, t) * weight,
 		tremor = CameraRig.tremor(t),
 	}
 end
@@ -137,25 +163,38 @@ local function turn(from: number, to: number): number -- shortest way, in radian
 	return (to - from + math.pi) % (2 * math.pi) - math.pi
 end
 
+-- Place of the shot around the character, like yaw: 0 = right behind him.
+local function around(angle: number): number
+	return math.rad(angle) - math.pi
+end
+
+-- The same yaw, counted so that the camera leaves and comes back by the shortest way; and how far that is, in radians.
+function CameraRig.near(yaw: number): (number, number)
+	local goal = around(CORNER)
+	local way = turn(yaw, goal)
+	return goal - way, math.abs(way)
+end
+
 -- The player's camera bent towards the shot. feet looks along the character's facing; yaw is the unwrapped angle of the
--- player's camera around it. Returns the exact frame of the player's camera when weight is 0.
-function CameraRig.blend(plain: CFrame, focus: Vector3, feet: CFrame, yaw: number, side: number, shot: Shot, weight: number, room: ((Vector3, Vector3, number) -> number)?): (CFrame, number)
-	if weight <= 0 then
-		return plain, (focus - plain.Position).Magnitude
+-- player's camera around it. Returns the exact frame of the player's camera when the shot has no weight.
+function CameraRig.blend(plain: CFrame, focus: Vector3, feet: CFrame, yaw: number, shot: Shot, presence: number, room: ((Vector3, Vector3, number) -> number)?): (CFrame, number)
+	local weight = shot.weight * presence
+	local zoom = (focus - plain.Position).Magnitude
+	if weight <= 0 and shot.turn * presence <= 0 then
+		return plain, zoom
 	end
 	local look = plain.LookVector
 	local facing = yawOf(feet.LookVector)
 	local pitch = math.asin(math.clamp(look.Y, -1, 1))
-	local zoom = (focus - plain.Position).Magnitude
 	local straight = CFrame.fromOrientation(pitch, facing + yaw, 0)
 	local twist = straight:Inverse() * plain.Rotation -- what the player's camera has besides yaw and pitch
 	local slide = straight:PointToObjectSpace(plain.Position - focus + look * zoom)
 
-	local yaw2 = yaw + (side * FRONT - yaw) * shot.front * weight
+	local yaw2 = yaw + (around(shot.angle) - yaw) * shot.turn * presence
 	local pitch2 = pitch + (-math.rad(shot.pitch) - pitch) * weight
 	local zoom2 = zoom + (shot.distance - zoom) * weight
 	local aim = focus:Lerp(feet.Position + Vector3.new(0, shot.height, 0), weight)
-	local turned = CFrame.fromOrientation(pitch2, facing + yaw2, math.rad(shot.roll) * side * weight)
+	local turned = CFrame.fromOrientation(pitch2, facing + yaw2, math.rad(shot.roll) * weight)
 	local back = -turned.LookVector
 	if room then
 		zoom2 = math.min(zoom2, room(aim, back, zoom2))
@@ -170,11 +209,14 @@ function CameraRig.new(player: Player): CameraRig
 		camera = nil,
 		plain = CFrame.identity,
 		plainFov = 70,
+		bent = CFrame.identity,
+		bentFov = 70,
 		scene = nil,
 		feet = CFrame.identity,
+		since = 0,
 		presence = 0,
-		side = 1,
 		yaw = 0,
+		sweep = 0,
 		squeeze = 0,
 		kick = 0,
 		kickAge = math.huge,
@@ -184,13 +226,19 @@ function CameraRig.new(player: Player): CameraRig
 	} :: Fields, CameraRig)
 end
 
--- Before the camera scripts of this frame: they must read their own frame, not the bent one.
+-- Before the scripts of this frame: the controls walk, and the camera turns, from the player's own camera.
 function CameraRig.Undo(self: CameraRig)
-	local camera = self.camera
+	self:Show(false)
 	self.camera = nil
+end
+
+-- Puts one of the two cameras in place. With the mouse locked, the physics turn the character like the camera: during
+-- them, it has to be the player's.
+function CameraRig.Show(self: CameraRig, isBent: boolean)
+	local camera = self.camera
 	if camera then
-		camera.CFrame = self.plain
-		camera.FieldOfView = self.plainFov
+		camera.CFrame = if isBent then self.bent else self.plain
+		camera.FieldOfView = if isBent then self.bentFov else self.plainFov
 	end
 end
 
@@ -236,32 +284,35 @@ local function stepLift(self: CameraRig, dt: number, humanoid: Humanoid?, t: num
 end
 
 -- Follows the sequence of the local player, and says how much of it may be shown.
-local function stepPresence(self: CameraRig, dt: number, scene: Scene?, camera: Camera)
+local function stepScene(self: CameraRig, dt: number, scene: Scene?, camera: Camera)
 	local subject = camera.CameraSubject
 	local isPlayersView = camera.CameraType ~= Enum.CameraType.Scriptable -- else another script is filming
 		and (not scene or not subject or not scene.root.Parent or subject:IsDescendantOf(scene.root.Parent))
-	if scene and scene.t < HAND_BACK and isPlayersView and isAllowed(self) then
-		local root = scene.root
-		local isNew = self.scene == nil or self.scene.root ~= root
-		local flat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
-		if flat.Magnitude > 0.05 then
-			local feet = root.Position - Vector3.new(0, World.legLength(scene.humanoid, root), 0)
-			self.feet = CFrame.lookAt(feet, feet + flat.Unit)
+	local isWanted = isPlayersView and isAllowed(self)
+	local old = self.scene
+	if scene and (not old or old.root ~= scene.root) then
+		if isWanted and scene.t < TURN_BACK then
+			self.since, self.presence, self.squeeze = scene.t, 1, 0
+		else
+			scene = nil -- too late to begin
 		end
-		if isNew then
-			self.yaw = turn(yawOf(self.feet.LookVector), yawOf(camera.CFrame.LookVector))
-			self.side = if self.yaw >= 0 then 1 else -1
-			self.presence = if scene.t < 0.35 then 1 else 0
-			self.squeeze = 0
-		end
-		self.scene = { root = root, humanoid = scene.humanoid, t = scene.t }
-		self.presence = math.min(self.presence + dt / ENTER, 1)
-	elseif self.scene then
-		self.presence -= dt / LEAVE
-		local isFinished = scene ~= nil and scene.t >= HAND_BACK
-		if self.presence <= 0 or isFinished or not self.scene.root.Parent or not isPlayersView then
-			self.presence, self.scene = 0, nil
-		end
+	end
+	local current = scene or old
+	if not current then
+		return
+	end
+	self.scene = current
+	local root = current.root
+	local look = if scene and scene.t < Timeline.DURATION then root.CFrame.LookVector else self.feet.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude < 0.05 then
+		flat = self.feet.LookVector
+	end
+	local feet = root.Position - Vector3.new(0, World.legLength(current.humanoid, root), 0)
+	self.feet = CFrame.lookAt(feet, feet + flat)
+	self.presence = if scene and isWanted then math.min(self.presence + dt / ENTER, 1) else self.presence - dt / LEAVE
+	if self.presence <= 0 or current.t >= CameraRig.finish(self.sweep) or not root.Parent or not isPlayersView then
+		self.presence, self.scene = 0, nil
 	end
 end
 
@@ -279,26 +330,32 @@ function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: 
 	end
 	self.clock += dt
 	self.kickAge += dt
-	stepPresence(self, dt, scene, camera)
+	stepScene(self, dt, scene, camera)
 
 	local plain, fov, focus = camera.CFrame, camera.FieldOfView, camera.Focus.Position
 	local frame, extraFov, shake = plain, 0, felt
 	self.distance = (focus - plain.Position).Magnitude
 	local shown = self.scene
 	if shown then
-		local shot = CameraRig.shot(shown.t)
+		local shot = CameraRig.shot(shown.t, self.since, self.sweep)
 		local presence = smooth(0, 1, self.presence)
+		local share = shot.turn * presence
 		local wide = camera.ViewportSize
 		if wide.X > 0 and wide.X < wide.Y * 1.2 then
 			shot.distance *= wide.Y * 1.2 / wide.X -- the fighter is wide: a narrow screen needs more room
 		end
-		self.yaw += turn(self.yaw, yawOf(plain.LookVector) - yawOf(self.feet.LookVector))
-		frame, self.distance = CameraRig.blend(plain, focus, self.feet, self.yaw, self.side, shot, shot.weight * presence, function(from, direction, length)
+		local yaw = yawOf(plain.LookVector) - yawOf(self.feet.LookVector)
+		if share <= 0 or share >= 1 then -- the way round does not show: free to choose the shortest
+			self.yaw, self.sweep = CameraRig.near(yaw)
+		else
+			self.yaw += turn(self.yaw, yaw)
+		end
+		frame, self.distance = CameraRig.blend(plain, focus, self.feet, self.yaw, shot, presence, function(from, direction, length)
 			-- In at once, out gently.
 			local need = length + 0.3 - World.clear(from, direction, length + 0.3, BALL)
 			self.squeeze = math.max(need, self.squeeze + (need - self.squeeze) * (1 - math.exp(-5 * dt)))
 			-- At the very end the path joins the player's camera, which has its own rule for walls.
-			return math.max(length - self.squeeze * smooth(0, 0.2, shot.weight * presence), 0.5)
+			return math.max(length - self.squeeze * smooth(0, 0.2, share), 0.5)
 		end)
 		extraFov = shot.fov * presence
 		shake = math.max(shake, shot.tremor * presence)
@@ -311,9 +368,9 @@ function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: 
 		bump = self.kick * math.exp(-8 * self.kickAge) * math.sin(21 * self.kickAge)
 	end
 	if shake > 0.002 or math.abs(bump) > 0.002 then
-		frame *= CFrame.new(0.16 * shake * noise(self, 1, 11), 0.16 * shake * noise(self, 2, 12) - 0.3 * bump, 0)
+		frame *= CFrame.new(0.16 * shake * noise(self, 1, 11), 0.16 * shake * noise(self, 2, 12) - 0.42 * bump, 0)
 			* CFrame.fromOrientation(
-				math.rad(0.9 * shake * noise(self, 3, 9) - 0.5 * bump),
+				math.rad(0.9 * shake * noise(self, 3, 9) - 0.7 * bump),
 				math.rad(0.8 * shake * noise(self, 4, 8)),
 				math.rad(0.9 * shake * noise(self, 5, 7))
 			)
@@ -321,8 +378,8 @@ function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: 
 	end
 	if frame ~= plain or extraFov ~= 0 then
 		self.camera, self.plain, self.plainFov = camera, plain, fov
-		camera.CFrame = frame
-		camera.FieldOfView = math.clamp(fov + extraFov, 20, 110)
+		self.bent, self.bentFov = frame, math.clamp(fov + extraFov, 20, 110)
+		self:Show(true)
 	end
 end
 

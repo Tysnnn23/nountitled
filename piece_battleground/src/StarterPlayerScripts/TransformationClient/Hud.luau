@@ -511,8 +511,9 @@ function Hud.Update(self: Hud, dt: number, look: Look)
 
 	write(parts.label, Hud.labelText(look))
 	write(parts.value, Hud.numberText(look.gauge))
-	write(parts.key, look.key)
-	parts.sealFist.Visible = look.key == ""
+	local isShort = #look.key > 0 and #look.key <= 2 -- fits in the seal; a longer name is in the label
+	write(parts.key, if isShort then look.key else "")
+	parts.sealFist.Visible = not isShort
 
 	local wave = 0.5 - 0.5 * math.cos(self.clock * 2 * math.pi * PULSE)
 	local isLow = look.mode == "Transformed" and GaugeMath.secondsLeft(look.gauge) <= 30
@@ -546,7 +547,14 @@ end
 -- Start ------------------------------------------------------------------------------------------------------------------------
 
 local names = Config.Attributes
-local KEY_NAMES = { [Enum.KeyCode.ButtonL3] = "L3", [Enum.KeyCode.ButtonR3] = "R3" }
+local KEY_NAMES = { -- the others are shown under their own name
+	[Enum.KeyCode.DPadUp] = "CROIX HAUT",
+	[Enum.KeyCode.DPadDown] = "CROIX BAS",
+	[Enum.KeyCode.DPadLeft] = "CROIX GAUCHE",
+	[Enum.KeyCode.DPadRight] = "CROIX DROITE",
+	[Enum.KeyCode.ButtonL3] = "L3",
+	[Enum.KeyCode.ButtonR3] = "R3",
+}
 
 local function lookOf(player: Player, key: string): Look
 	local gauge, state, start = player:GetAttribute(names.Gauge), player:GetAttribute(names.State), player:GetAttribute(names.Start)
@@ -564,6 +572,9 @@ end
 function Hud.start()
 	local player = Players.LocalPlayer
 	local hud = Hud.new(player:WaitForChild("PlayerGui"), Input.request)
+	Input.notify = function(message: string)
+		hud:Notice(message)
+	end
 	local function keyName(input: Enum.PreferredInput): string
 		if input == Enum.PreferredInput.Touch then
 			return ""

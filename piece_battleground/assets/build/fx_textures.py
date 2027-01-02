@@ -8,10 +8,10 @@ ease = lambda t, p=3: 1 - (1 - np.clip(t, 0, 1)) ** p
 step = lambda a, b, t: (lambda q: q * q * (3 - 2 * q))(np.clip((t - a) / (b - a), 0, 1))
 
 
-def light(field, px, flow, soft, inner=.25, halo=.62):
+def light(field, px, flow, soft, inner=.25, halo=.62, blur=1):
     """Smoke of the clip: white rim, pale body, flat blue-grey shadow shapes, soft white light around. flow = shadow fields [(field, colour, strength)]."""
-    a = edge(field, px); d = depth(a); rgb = np.broadcast_to(BODY, a.shape + (3,)).copy()
-    for f, color, k in flow: rgb = mix(rgb, color, edge(f, px) * k)
+    a = edge(field, px * blur); d = depth(a); rgb = np.broadcast_to(BODY, a.shape + (3,)).copy()
+    for f, color, k in flow: rgb = mix(rgb, color, edge(f, px * blur) * k)
     rgb = mix(rgb, WHITE, np.exp(-(d / (soft * inner)) ** 2)); g = glow(a, soft) * halo
     return mix(rgb, WHITE, 1 - a), np.maximum(a, g)
 
@@ -21,12 +21,11 @@ def ribbon(kind):
     w, h = 256, 1024; x, y = coords(w * S, h * S); px = 2 / w; A = h / w
     wob = .05 * np.sin(y * 4.2 + kind) + .02 * np.sin(y * 9 + 2 * kind); X = x + wob
     st = lambda pts, width, **k: stroke(X, y, curve(pts), width, aspect=A, **k); c = comma
-    if kind == 0:  # one fat lick: needle tail, round belly, head that splits into a bulb and a point
-        P = [(.3, .97), (.06, .62), (-.12, .22), (-.16, -.2), (-.12, -.56), (-.1, -.8)]; W = lambda u: .5 * np.clip(u / .74, 0, 1) ** 1.55 * np.sqrt(np.clip(1 - np.clip((u - .74) / .27, 0, 1) ** 2.2, 0, 1)); main = st(P, W)
-        side = st([(-.1, .2), (-.4, -.02), (-.62, -.24), (-.7, -.42)], lambda u: .17 * np.sin(np.clip(1.05 - u, 0, 1) * np.pi / 2) ** 1.2); tip = st([(.02, -.3), (.34, -.56), (.5, -.76), (.44, -.94)], lambda u: .27 * c(.4, .85)(u)); field = np.maximum.reduce([main, side, tip])
-        gap = np.maximum(st([(.2, -.99), (.22, -.84), (.2, -.72), (.12, -.6)], lambda u: .1 * (1 - u) ** .7), st([(-.78, -.56), (-.6, -.3), (-.42, -.16)], lambda u: .07 * (1 - u) ** .7)); slit = st([(.3, .74), (.12, .44), (.08, .16), (.12, -.06)], lambda u: .032 * np.sin(u * np.pi)); field = np.minimum(field, -np.maximum(gap, slit))
-        drops = [(-.68, -.58, .05), (-.6, -.655, .03), (.66, -.8, .04), (.7, -.73, .022), (.38, .36, .03), (.44, .31, .018)]
-        flow = [(np.minimum(field, -st([(p[0] - .13, p[1] + .01) for p in P], W)), SHADE, .9), (st([(-.06, .3), (-.26, .0), (-.34, -.3), (-.28, -.6)], lambda u: .05 * c(.6)(u)), SHADE, .6), (st([(.06, .1), (-.0, -.2), (-.0, -.52)], lambda u: .05 * c(.66)(u)), SHADE, .7), (st([(.3, -.5), (.44, -.7), (.42, -.84)], lambda u: .05 * c(.6)(u)), DEEP, .5)]
+    if kind == 0:  # a long lick whose head rolls over itself, with a thin strand that leaves its back
+        P = [(.3, .98), (.16, .6), (-.1, .24), (-.4, -.1), (-.58, -.4), (-.5, -.68), (-.1, -.84), (.34, -.8), (.56, -.64), (.44, -.5), (.14, -.48), (.04, -.58)]; W = lambda u: .012 + .31 * np.clip(u / .52, 0, 1) ** 1.3 * np.clip((1.03 - u) / .5, 0, 1) ** .55
+        main = st(P, W); back = st([(.02, .56), (-.46, .2), (-.82, -.1), (-.88, -.36)], lambda u: .06 * c(.6)(u)); tip = st([(.1, -.84), (.5, -.95), (.84, -.84)], lambda u: .1 * (1 - u) ** .8); field = np.maximum.reduce([main, back, tip])
+        drops = [(.84, -.62, .05), (.88, -.54, .03), (-.84, -.5, .045), (-.88, -.44, .024), (.46, .3, .026)]
+        flow = [(np.minimum(main - .03, -st([(q + .13, v + .016) for q, v in P], W)), SHADE, .7), (st([(.0, .2), (-.26, -.1), (-.42, -.4), (-.34, -.66), (-.02, -.78)], lambda u: .045 * c(.6)(u)), SHADE, .6)]
     elif kind == 1:  # twin strands that cross and part
         P = [(-.34, .97), (-.04, .64), (.08, .3), (-.06, -.1), (-.3, -.46), (-.3, -.78)]; W = lambda u: .38 * np.clip(u / .7, 0, 1) ** 1.35 * np.sqrt(np.clip(1 - np.clip((u - .7) / .31, 0, 1) ** 2, 0, 1)); main = st(P, W)
         Q = [(.3, .8), (.1, .46), (.08, .12), (.3, -.2), (.5, -.5), (.34, -.9)]; V = lambda u: .24 * c(.62, .8)(u); two = st(Q, V); field = np.maximum(main, two); hole = st([(.14, .0), (.1, -.24), (.14, -.52), (.06, -.84)], lambda u: .085 * np.clip(u * 1.6, 0, 1) ** .9); field = np.minimum(field, -hole)
@@ -36,8 +35,25 @@ def ribbon(kind):
         field = st([(.1, .97), (.16, .5), (-.1, .0), (-.06, -.5), (.16, -.94)], lambda u: .17 * c(.7, 1.1)(u)); field = np.maximum(field, st([(.1, .4), (.26, .1), (.3, -.2)], lambda u: .05 * c(.5)(u)))
         drops = [(-.3, -.6, .03), (-.34, -.54, .018)]; flow = [(st([(.08, .2), (-.02, -.1), (-.0, -.5)], lambda u: .05 * c(.6)(u)), SHADE, .7)]
     for cx, cy, r in drops: field = np.maximum(field, blob(X, y * A, cx, cy * A, r, .5))
-    rgb, a = light(field, px, flow, 24 if kind < 2 else 16); side = np.clip((1 - np.abs(x)) / .1, 0, 1); end = np.clip((1 - np.abs(y)) / .02, 0, 1)
+    rgb, a = light(field, px, flow, 24 if kind < 2 else 16, blur=3); side = np.clip((1 - np.abs(x)) / .1, 0, 1); end = np.clip((1 - np.abs(y)) / .02, 0, 1)
     return finish(rgb, a * np.minimum(side, end))
+
+
+def trunk():
+    """Length of smoke that tiles: a soft body with long waves for edges, strands that leave it and roll back, a few pale shadows along the flow.
+    Nothing pointed: it must not look like feathers. The same picture at both ends."""
+    w, h = 512, 1024; n, m = w * S, h * S; x, y = coords(n, m); px = 2 / w; A = 2; again = (-2, 0, 2); wave = lambda k, p: np.sin(np.pi * k * y + p)
+    right = .46 + .13 * wave(1, .5) + .05 * wave(2, 2.6); left = .44 + .12 * wave(1, 3.4) + .06 * wave(3, .4)
+    line = lambda pts, width: np.maximum.reduce([stroke(x, y, curve([(a, b + o) for a, b in pts], 90), width, aspect=A) for o in again])
+    field = np.minimum(right - x, left + x); deep = np.full(x.shape, -9., np.float32)
+    for s, cy, out, r, b in [(1, .34, .66, .055, .5), (-1, -.34, .74, .075, .56)]:  # s: side, out: how far the strand goes, r: width, b: length
+        field = np.maximum(field, line([(s * .26, cy + b), (s * .54, cy + b * .5), (s * out, cy), (s * (out - .06), cy - b * .5), (s * .36, cy - b)], lambda u: r * comma(.56, .8)(u)))
+    field = np.maximum(field, line([(.3, .1), (.56, -.06), (.8, -.24), (.82, -.38), (.62, -.43), (.54, -.34)], lambda u: .1 * comma(.7, .6)(u)))  # one that rolls back
+    for cx, cy, b, r, t in [(-.1, .55, .46, .05, .14), (.16, -.05, .5, .06, -.16), (-.16, -.6, .4, .05, .12), (.3, .8, .32, .035, -.08), (-.3, .1, .34, .04, .08)]: deep = np.maximum(deep, line([(cx, cy + b), (cx + t, cy), (cx - t * .3, cy - b)], lambda u: r * comma(.5, 1.)(u)))
+    for cx, cy, r in [(.9, -.12, .03), (.84, -.2, .018), (-.9, -.66, .028), (-.82, .2, .02), (.78, .74, .022)]: field = np.maximum.reduce([field] + [blob(x, y * A, cx, (cy + o) * A, r) for o in again])
+    T = lambda q: np.vstack([q] * 3); mid = np.s_[m:2 * m]; a = edge(field, px * 5); rgb = mix(np.broadcast_to(BODY, a.shape + (3,)).copy(), SHADE, edge(np.minimum(deep, field - .05), px * 4) * .6)
+    rgb = mix(rgb, WHITE, np.exp(-(depth(T(a))[mid] / 20) ** 2)); g = glow(T(a), 44, 1.5)[mid] * .6
+    return finish(mix(rgb, WHITE, 1 - a), np.maximum(a, g) * np.clip((1 - np.abs(x)) / .1, 0, 1))
 
 
 def wind():
@@ -74,8 +90,16 @@ def smoke(t, size):
     rgb = mix(rgb, WHITE, np.exp(-(depth(a) / 3) ** 2) * .8); return finish(mix(rgb, WHITE, 1 - a), np.maximum(a, g) * (1 - step(.93, 1, t)), 5)
 
 
-def dust(t, size):
-    body, rgb, px = cloud(t, size, 37, [(250, 250, 250), (208, 208, 208), (166, 166, 166), (132, 132, 132)], False); a = edge(body, px); return finish(rgb, a * .97 * (1 - step(.93, 1, t)), 5)
+def dust(t, size, kind=0):
+    """A low bank of dust that runs to the sides: wide, torn into wisps as it thins, its foot melts into the floor so that no cut shows there."""
+    n = size * S; x, y = coords(n, n); px = 2 / size; rng = np.random.default_rng(37 + 9 * kind); N, M, Q = [noise(n, n, k, 3, 50 + 5 * kind + i) for i, k in enumerate((3, 3, 3))]; X = x + (N - .5) * .3; Y = y + (M - .5) * .24; g = ease(t / .6, 2.2); late = step(.25, 1, t); k = .62 + .38 * g
+    lit, mid, dark = [np.array(c) / 255 for c in ((253, 252, 250), (233, 230, 226), (204, 200, 196))]; rgb = np.broadcast_to(mid, (n, n, 3)).copy(); body = np.full((n, n), -9., np.float32); lobes = []
+    for i in range(11):
+        u = (i + rng.uniform(.2, .8)) / 11 * 2 - 1; high = (1 - u * u) * .62 if kind == 0 else .2 + .5 * step(-1, .8, u) * (1 - step(.75, 1, u)); lobes.append((u * .74 * k, -.36 + high * rng.uniform(.1, 1) * k + .08 * t, (.15 + .2 * (1 - u * u) * rng.uniform(.6, 1.1)) * (.55 + .45 * g)))
+    for cx, cy, r in sorted(lobes, key=lambda q: -q[1]):
+        f = r - np.hypot((X - cx) * .78, Y - cy); up = ((Y - cy) - (X - cx) * .5) / r + (N - .5); rgb = mix(rgb, mix(mix(np.broadcast_to(dark, rgb.shape), mid, step(-.75, -.45, up)), lit, step(.05, .3, up)), edge(f, px * 2.5)); body = np.maximum(body, f)
+    body = body - 1.5 * late * np.clip(Q - .75 + .6 * late, 0, 1) - .05 * late; a = edge(body, px * (2.5 + 6 * late)); foot = step(-.84, -.34, Y); side = np.clip((1 - np.abs(x)) / .1, 0, 1)
+    return finish(rgb, a * foot * side * .95 * (1 - step(.88, 1, t)), 5)
 
 
 def curl(t, size):
@@ -133,15 +157,19 @@ def crackstrip():
 
 
 def shock():
-    """Front of the shockwave, unrolled: along = the circumference (tiles). The crisp band runs in the middle, torn licks trail on both sides, so either side can face out."""
-    w, h = 256, 1024; n, m = w * S, h * S; x, y = coords(n, m); px = 2 / w; A = h / w; rng = np.random.default_rng(21); X = x + .04 * np.sin(y * np.pi * 2) + .02 * np.sin(y * np.pi * 5 + 1); field = .2 + .05 * np.sin(y * np.pi * 7) - np.abs(X); shade = np.full(x.shape, -9., np.float32)
-    for side in (-1, 1):
-        k = 6
-        for i in range(k):
-            cy = 1 - 2 * (i + rng.uniform(.0, 1)) / k; L = rng.choice([rng.uniform(.42, .6), rng.uniform(.7, .88)]); b = rng.uniform(.22, .52); r = rng.uniform(.2, .36)
-            for o in (-2, 0, 2): p = curve([(side * L, cy + o - b), (side * L * .72, cy + o - b * .55), (side * .02, cy + o + .03)], 40); field = np.maximum(field, stroke(X, y, p, lambda u: r * u ** 1.1, aspect=A)); shade = np.maximum(shade, stroke(X + side * .03, y - .01, p, lambda u: r * .42 * np.sin(np.clip(u * 1.02, 0, 1) * np.pi) ** .8, aspect=A))
-    a = edge(field, px); T = lambda q: np.vstack([q] * 3); g = (np.clip(1 - nd.distance_transform_edt(T(a) < .5)[m:2 * m] / (16 * S), 0, 1) ** 1.6) * .5; rgb = mix(np.broadcast_to(BODY, a.shape + (3,)).copy(), SHADE, edge(np.minimum(shade, field), px) * .85); rgb = mix(rgb, WHITE, np.clip(np.exp(-(X / .12) ** 2) + (1 - a), 0, 1))
-    return finish(rgb, np.maximum(a, g) * np.clip((1 - np.abs(x)) / .08, 0, 1))
+    """Front of the shockwave, unrolled: along = the circumference (tiles). It stands on the ground with its middle on the floor: the same flames go up from the
+    middle on both sides, so the half above the ground is right whichever side of the picture Roblox puts on top. Dense foot, licks of uneven height swept one way."""
+    w, h = 512, 1024; n, m = w * S, h * S; x, y = coords(n, m); px = 2 / w; A = .7; rng = np.random.default_rng(4); X = np.abs(x); field = .2 + .035 * np.sin(y * np.pi * 3) + .03 * np.sin(y * np.pi * 7 + 1) - X; shade = np.full(x.shape, -9., np.float32); cy = -1.
+    while cy < .97:
+        L = rng.choice([rng.uniform(.3, .46), rng.uniform(.5, .7), rng.uniform(.78, .95)], p=[.3, .3, .4]); r = .05 + .17 * L * rng.uniform(.7, 1.2); lean = rng.uniform(.3, .75) * L
+        for o in (-2, 0, 2):
+            p = curve([(.02, cy + o), (L * .4, cy + o + lean * .22), (L * .78, cy + o + lean * .66), (L, cy + o + lean * 1.3)], 50); field = np.maximum(field, stroke(X, y, p, lambda u: r * (1 - u) ** .8 * (1 + .5 * np.sin(u * 3)) + .003, aspect=A)); shade = np.maximum(shade, stroke(X + .01, y - .016, p, lambda u: r * .34 * np.sin(np.clip(u * 1.1, 0, 1) * np.pi), aspect=A))
+        cy += rng.uniform(.12, .3)
+    for i in range(26):
+        cx, cy, r = rng.uniform(.45, .93), rng.uniform(-1, 1), rng.uniform(.006, .02)
+        for o in (-2, 0, 2): field = np.maximum(field, blob(X, y * A, cx, (cy + o) * A, r))
+    T = lambda q: np.vstack([q] * 3); mid = np.s_[m:2 * m]; a = edge(field, px); rgb = mix(np.broadcast_to(BODY, a.shape + (3,)).copy(), SHADE, edge(np.minimum(shade, field), px) * .8); rgb = mix(rgb, WHITE, np.maximum(np.exp(-(X / .24) ** 2), np.exp(-(depth(T(a))[mid] / 7) ** 2))); g = np.maximum(glow(T(a), 30, 1.5)[mid] * .6, .55 * np.exp(-(X / .42) ** 2))
+    return finish(mix(rgb, WHITE, 1 - a), np.maximum(a * (1 - .35 * step(.35, .95, X)), g) * np.clip((1 - X) / .05, 0, 1))
 
 
 def flash():
@@ -156,7 +184,7 @@ def tones():
     u = (np.arange(256 * S) + .5) / 256 / S; c = np.where(u[:, None] < .2, DEEP, np.where(u[:, None] < .44, SHADE, np.where(u[:, None] < .62, BODY, WHITE))); return finish(np.broadcast_to(c, (32 * S, 256 * S, 3)).copy(), np.ones((32 * S, 256 * S)))
 
 
-SETS = {"Tones": tones, "Smoke": lambda: sheet(smoke), "Dust": lambda: sheet(dust), "CurlR": lambda: sheet(curl), "RibbonA": lambda: ribbon(0), "RibbonB": lambda: ribbon(1), "Whip": lambda: ribbon(2), "Wind": wind, "Glow": soft, "Ink": ink, "Ember": ember, "Crack": crack, "CrackStrip": crackstrip, "Shock": shock, "Flash": flash, "White": lambda: np.ones((64, 64, 4))}
+SETS = {"Tones": tones, "Smoke": lambda: sheet(smoke), "Dust": lambda: sheet(dust), "DustB": lambda: sheet(lambda t, c: dust(t, c, 1)), "CurlR": lambda: sheet(curl), "RibbonA": lambda: ribbon(0), "RibbonB": lambda: ribbon(1), "Whip": lambda: ribbon(2), "Trunk": trunk, "Wind": wind, "Glow": soft, "Ink": ink, "Ember": ember, "Crack": crack, "CrackStrip": crackstrip, "Shock": shock, "Flash": flash, "White": lambda: np.ones((64, 64, 4))}
 if __name__ == "__main__":
     out = sys.argv[1]; os.makedirs(out, exist_ok=True)
     for name in sys.argv[2:] or SETS:

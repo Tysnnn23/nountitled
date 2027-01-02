@@ -1,8 +1,9 @@
 --!strict
 -- The ways to ask for the transformation (key, gamepad, touch button, inventory tool) all end in Input.request().
--- Also what the local player may do with his own character: while he is locked, ragdolled or transforming, moves, jump
--- and tools are off; everything is given back as it was afterwards. The server decides and enforces; this side makes it
--- immediate and keeps the controls from fighting it.
+-- Also what the local player may do with his own character: while he is locked, ragdolled or transforming, jump and
+-- tools are off and his animation stands still; everything is given back as it was afterwards. The server decides and
+-- enforces: it is the one that holds the body. The default control scripts are left alone on purpose: switched off and
+-- on, they forget the keys and the thumb that are still down, and the player would stand still after his release.
 local ContextActionService = game:GetService("ContextActionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -17,20 +18,21 @@ local Input = {}
 
 Input.ToolName = "Transformation"
 
-type Lock = { humanoid: Humanoid?, couldJump: boolean, hadBag: boolean, tool: Tool?, link: RBXScriptConnection? }
-type Controls = { Enable: (Controls) -> (), Disable: (Controls) -> () }
+-- Called with a short French text for the local player. Set by Hud.
+Input.notify = function(_text: string) end
 
-local ACTION, SINK = "TransformationRequest", "TransformationLock"
-local COOLDOWN = 0.6 -- seconds between two requests of this client
-local JUST_HELD = 0.6 -- a tool put away by the server this long before the lock was still in the hand
-local SINK_PRIORITY = Enum.ContextActionPriority.High.Value + 100
-local MOVES: { any } = { -- PlayerActions are accepted like keys
-	Enum.PlayerActions.CharacterForward,
-	Enum.PlayerActions.CharacterBackward,
-	Enum.PlayerActions.CharacterLeft,
-	Enum.PlayerActions.CharacterRight,
-	Enum.PlayerActions.CharacterJump,
+type Lock = {
+	humanoid: Humanoid?,
+	couldJump: boolean,
+	hadBag: boolean,
+	tool: Tool?,
+	speeds: { [AnimationTrack]: number }, -- of the animations held still
+	link: RBXScriptConnection?,
 }
+
+local ACTION = "TransformationRequest"
+local COOLDOWN = 0.35 -- seconds between two presses that count
+local JUST_HELD = 0.6 -- a tool put away by the server this long before the lock was still in the hand
 local LIMP = { -- states in which the humanoid leaves the body alone
 	[Enum.HumanoidStateType.Physics] = true,
 	[Enum.HumanoidStateType.PlatformStanding] = true,
@@ -40,7 +42,8 @@ local LIMP = { -- states in which the humanoid leaves the body alone
 
 local names = Config.Attributes
 local player = Players.LocalPlayer
-local lastRequest = -math.huge
+local lastPress = -math.huge
+local askedToEnd = -math.huge -- first of the two presses that end the transformation
 local lock: Lock? = nil
 local limp: Humanoid? = nil
 local lastTool: Tool? = nil
@@ -64,13 +67,36 @@ function Input.isLocked(): boolean
 	return flag(names.Immobilized) or flag(names.Ragdolled) or isTransforming()
 end
 
+-- The button that starts also ends, and one press by accident would throw minutes of transformation away: nothing
+-- happens just after the 9 seconds, then it takes two presses. True when the press can go to the server.
+local function isMeant(now: number): boolean
+	if player:GetAttribute(names.State) ~= "Transformed" then
+		return true
+	end
+	local start = player:GetAttribute(names.Start)
+	local rules = Config.Requests
+	if typeof(start) == "number" and Workspace:GetServerTimeNow() - start < Config.Transformation.Duration + rules.EndGrace then
+		return false
+	end
+	if now - askedToEnd <= rules.EndConfirm then
+		askedToEnd = -math.huge
+		return true
+	end
+	askedToEnd = now
+	Input.notify("Encore une fois pour arrêter la transformation.")
+	return false
+end
+
 -- Asks the server; it alone knows if the gauge is full, and answers with a notice when it is not.
 function Input.request(): boolean
 	local now = os.clock()
-	if now - lastRequest < COOLDOWN or Input.isLocked() then
+	if now - lastPress < COOLDOWN or Input.isLocked() then
 		return false
 	end
-	lastRequest = now
+	lastPress = now
+	if not isMeant(now) then
+		return false
+	end
 	local remote = Shared.Remotes:FindFirstChild(Config.Remotes.Request)
 	if not remote or not remote:IsA("RemoteEvent") then
 		return false
@@ -81,28 +107,27 @@ end
 
 -- Lock --------------------------------------------------------------------------------------------------------------------
 
-local function controls(): Controls?
-	local scripts = player:FindFirstChild("PlayerScripts")
-	local module = scripts and scripts:FindFirstChild("PlayerModule")
-	if not module or not module:IsA("ModuleScript") then
-		return nil
-	end
-	local ok, found = pcall(function()
-		return (require(module) :: any):GetControls()
-	end)
-	return if ok then found else nil
-end
-
-local function sink(): Enum.ContextActionResult
-	return Enum.ContextActionResult.Sink
-end
-
 local function bag(isOn: boolean?): boolean -- the inventory bar; reads its state, and sets it when asked
 	local ok, was = pcall(StarterGui.GetCoreGuiEnabled, StarterGui, Enum.CoreGuiType.Backpack)
 	if isOn ~= nil then
 		pcall(StarterGui.SetCoreGuiEnabled, StarterGui, Enum.CoreGuiType.Backpack, isOn)
 	end
 	return not ok or was
+end
+
+-- An anchored humanoid does not always say that it stopped: its walk would go on in place, footsteps included.
+local function holdStill(character: Model, humanoid: Humanoid): { [AnimationTrack]: number }
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") and flag(names.Immobilized) then -- a ragdoll keeps its speed
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+	local speeds = {}
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	for _, track in if animator then animator:GetPlayingAnimationTracks() else {} do
+		speeds[track] = track.Speed
+		track:AdjustSpeed(0)
+	end
+	return speeds
 end
 
 local function enterLock()
@@ -112,20 +137,15 @@ local function enterLock()
 	if not held and os.clock() - lastToolTime < JUST_HELD then
 		held = lastTool
 	end
-	local new: Lock = { humanoid = humanoid, couldJump = true, hadBag = bag(false), tool = held, link = nil }
+	local new: Lock = { humanoid = humanoid, couldJump = true, hadBag = bag(false), tool = held, speeds = {}, link = nil }
 	lock = new
-	local control = controls()
-	if control then
-		control:Disable()
-	end
-	ContextActionService:BindActionAtPriority(SINK, sink, false, SINK_PRIORITY, unpack(MOVES))
 	if not humanoid or not character then
 		return
 	end
 	new.couldJump = humanoid:GetStateEnabled(Enum.HumanoidStateType.Jumping)
 	humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, false)
-	humanoid.Jump = false
 	humanoid:UnequipTools()
+	new.speeds = holdStill(character, humanoid)
 	new.link = character.ChildAdded:Connect(function(child)
 		if child:IsA("Tool") then
 			task.defer(function()
@@ -146,11 +166,6 @@ local function leaveLock()
 	if old.link then
 		old.link:Disconnect()
 	end
-	ContextActionService:UnbindAction(SINK)
-	local control = controls()
-	if control then
-		control:Enable()
-	end
 	if old.hadBag then
 		bag(true)
 	end
@@ -159,9 +174,16 @@ local function leaveLock()
 		return
 	end
 	humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, old.couldJump)
-	-- What was in the hand comes back, except our own tool: one more click would end the transformation.
-	local isMine = humanoid.Parent ~= nil and humanoid.Parent == player.Character
-	if tool and tool.Name ~= Input.ToolName and isMine and humanoid.Health > 0 and tool.Parent == player:FindFirstChildOfClass("Backpack") then
+	if humanoid.Parent == nil or humanoid.Parent ~= player.Character then
+		return -- a body that is gone
+	end
+	for track, speed in old.speeds do
+		if track.IsPlaying then
+			track:AdjustSpeed(speed)
+		end
+	end
+	-- What was in the hand comes back, except our own tool: it has done its work.
+	if tool and tool.Name ~= Input.ToolName and humanoid.Health > 0 and tool.Parent == player:FindFirstChildOfClass("Backpack") then
 		humanoid:EquipTool(tool)
 	end
 end
@@ -185,7 +207,8 @@ local function stepLimp()
 	end
 end
 
--- Compares what should be with what is: every frame, and at once when an attribute changes.
+-- Compares what should be with what is: every frame, and at once when an attribute changes. Runs between the control
+-- scripts and the physics, so that what they ask for while locked is taken back before it has any effect.
 function Input.step()
 	local humanoid = if player.Character then player.Character:FindFirstChildOfClass("Humanoid") else nil
 	local isLocked = Input.isLocked()
@@ -194,6 +217,10 @@ function Input.step()
 	end
 	if isLocked and not lock then
 		enterLock()
+	end
+	if isLocked and humanoid then
+		humanoid:Move(Vector3.zero)
+		humanoid.Jump = false
 	end
 	stepLimp()
 end
@@ -231,7 +258,7 @@ function Input.start()
 	ContextActionService:BindAction(ACTION, onAction, false, Config.Keys.Transform, Config.Keys.GamepadTransform)
 	table.insert(links, player:GetAttributeChangedSignal(names.State):Connect(Input.step))
 	table.insert(links, player.CharacterAdded:Connect(followBody))
-	table.insert(links, RunService.Heartbeat:Connect(Input.step))
+	table.insert(links, RunService.PreSimulation:Connect(Input.step))
 	if player.Character then
 		followBody(player.Character)
 	end

@@ -5,7 +5,7 @@ Compte 15 minutes. Tu n'as rien à coder : tu ouvres un fichier, tu importes deu
 | Fichier | À quoi il sert |
 |---|---|
 | `PieceBattleground_Ile_Transformation.rbxl` | ton jeu complet, avec les nouveaux scripts déjà rangés |
-| `fighter/roblox/fighter_rig.fbx` (à côté de ce dossier) | le combattant |
+| `fighter/roblox/fighter_rig.fbx` (à côté de ce dossier) | le combattant. Prends bien celui-ci, pas un ancien : il a été refait pour ce jeu |
 | `assets/transformation_fx.fbx` | la fumée, les ondes et les images des effets |
 | `assets/audio/transformation_A.ogg` | le son des 9 secondes (version conseillée) |
 | `assets/audio/transformation_B.ogg` | un autre passage de la même vidéo, si tu le préfères |
@@ -27,8 +27,9 @@ Garde ton ancien fichier `.rbxl` de côté. Le nouveau est une copie : l'île n'
    - **Add to Workspace** : coché.
    - **Merge Meshes** : décoché.
    - Pour `fighter_rig.fbx` seulement :
-     - **Rig Type** : **Custom** (surtout pas **No Rig**).
-     - **File Geometry** : la taille affichée doit être d'environ **8 × 9,5 × 6**. Si c'est très différent, change **Scale Unit**.
+     - **Rig Type** : **Custom** (ni **R15**, ni **No Rig**).
+     - **Keep Zero Influence Bones** : coché.
+   - **Scale Unit** : laisse **Studs**, même si la taille affichée te paraît fausse. L'étape 3 donne la bonne taille au combattant toute seule.
 3. Clique sur **Import** et attends la fin.
 
 Le modèle apparaît dans **Workspace**. Ne le déplace pas et ne le renomme pas.
@@ -36,18 +37,20 @@ Le modèle apparaît dans **Workspace**. Ne le déplace pas et ne le renomme pas
 ## 3. Coller une ligne
 
 1. Affiche la barre de commande : menu **Window > Script > Command Bar**, ou **Ctrl+9**.
-2. Colle cette ligne et appuie sur Entrée :
+2. Colle cette ligne et appuie sur **Entrée** :
 
 ```lua
 require(game.ServerStorage.TransformationSetup)()
 ```
+
+Si rien ne se passe, ta barre est en mode « plusieurs lignes » : clique sur **Run**, à droite de la barre, ou fais **Ctrl+Entrée** (**Cmd+Entrée** sur Mac).
 
 3. Regarde la fenêtre **Output** (menu **Window**). Elle doit finir par `=== Terminé`.
    - Une ligne `ATTENTION` : ça marche, mais quelque chose peut être mieux.
    - Une ligne `ERREUR` : elle dit quoi refaire. Corrige, puis relance la même ligne. Tu peux la relancer autant de fois que tu veux.
 4. Enregistre : **Ctrl+S**.
 
-Cette ligne règle le contour et les couleurs, puis range les deux modèles dans `ReplicatedStorage > Transformation`, sous les noms `Fighter` et `FxAssets`.
+Cette ligne règle la taille, le contour et les couleurs, puis range les deux modèles dans `ReplicatedStorage > Transformation`, sous les noms `Fighter` et `FxAssets`.
 
 ## 4. Mettre le son
 
@@ -66,17 +69,17 @@ Le moment fort du son tombe à 8 secondes, quand l'onde de choc part. Ne coupe p
 
 ## 5. Tester
 
-1. Appuie sur **Play**.
+1. Dans la liste à côté du bouton **Play**, choisis **Test**, puis clique sur **Play** (ou touche **F5**).
 2. Écris `!dummy` dans le chat : un mannequin d'entraînement apparaît devant toi (dans Studio seulement).
 3. Écris `!trans` : la barre de transformation se remplit.
-4. Appuie sur **G**. Ça marche aussi en cliquant avec l'outil **Transformation** de l'inventaire, avec le bouton rond sur téléphone, ou en appuyant sur le stick gauche d'une manette.
+4. Appuie sur **G**. Ça marche aussi en cliquant avec l'outil **Transformation** de l'inventaire, avec le bouton rond sur téléphone, ou avec la flèche du haut de la croix d'une manette.
 
 À vérifier :
 
 - la scène dure 9 secondes et l'onde de choc part à 8 secondes ;
 - le mannequin est bloqué, puis projeté à la fin ;
 - la barre descend pendant que tu es transformé. Pleine, elle dure 5 minutes et demie ;
-- appuyer encore sur **G** arrête la transformation et ton avatar revient.
+- une fois transformé, appuie sur **G** : un message te prévient. Appuie une deuxième fois dans les 3 secondes : la transformation s'arrête et ton avatar revient.
 
 Pour tester à deux : dans la liste à côté du bouton **Play**, choisis **Server & Clients** avec 2 joueurs, puis lance. **End Session** arrête tout.
 
@@ -84,8 +87,8 @@ Dans le jeu publié, `!trans` marche seulement pour le propriétaire du jeu. Pou
 
 ## 6. Publier
 
-1. **File > Publish to Roblox As…**
-2. Choisis ton jeu dans la liste, puis le lieu à remplacer.
+1. Menu **File > Publish As** (certaines versions écrivent **Publish to Roblox As…**). Ne prends pas **Publish** tout court la première fois : il créerait un nouveau jeu au lieu de mettre le tien à jour.
+2. Clique sur l'image de ton jeu, choisis son lieu de départ, puis clique sur **Overwrite** (remplacer). L'ancienne version n'est pas perdue : dans **Asset Manager**, clic droit sur le lieu, puis **View History**.
 3. Rejoins ton jeu depuis le site pour vérifier. S'il tournait déjà, ferme les anciens serveurs pour que tout le monde ait la nouvelle version.
 
 ## En cas de problème
@@ -93,10 +96,13 @@ Dans le jeu publié, `!trans` marche seulement pour le propriétaire du jeu. Pou
 | Ce que tu vois | Ce qu'il faut faire |
 |---|---|
 | `TransformationSetup is not a valid member` | Tu n'as pas ouvert le bon fichier : reprends à l'étape 1. |
+| Rien ne s'affiche dans l'Output après avoir collé la ligne | Elle n'a pas été lancée. Clique sur **Run** à droite de la barre, ou fais **Ctrl+Entrée**. |
 | Le combattant est tout gris | Les images n'ont pas été importées. Refais l'étape 2 avec **Upload to Roblox** coché, puis l'étape 3. |
-| Le combattant est trop sombre | `transformation_fx.fbx` n'était pas importé quand tu as lancé la ligne. Importe-le, puis relance la ligne. |
+| Le combattant devient sombre la nuit ou à l'ombre | Les couleurs à plat ne sont pas réglées. Importe `transformation_fx.fbx` s'il manquait, puis relance la ligne de l'étape 3. |
+| Le combattant est trop sombre ou trop clair partout | Dans `Config`, change `PaintTint` : plus grand, il est plus clair ; plus petit, il est plus foncé (essaie entre 0.2 et 0.8). |
+| Un bras ou une jambe clignote quand le noir apparaît | Dans `Config`, mets `CoatSteps = 1` : le noir arrive d'un seul coup. |
 | Ton avatar reste visible et la fumée est très simple | Les modèles ne sont pas installés. Refais les étapes 2 et 3. |
-| `os manquants` dans l'Output | Studio a enlevé des os à l'import. Refais l'étape 2 en cochant **Keep Zero Influence Bones** pour `fighter_rig.fbx`, puis l'étape 3 : l'ancien combattant est remplacé tout seul. |
+| `os manquants` dans l'Output | C'est un ancien `fighter_rig.fbx`, ou Studio a enlevé des os à l'import. Refais l'étape 2 avec le fichier livré ici, **Rig Type** sur **Custom** et **Keep Zero Influence Bones** coché, puis l'étape 3 : l'ancien combattant est remplacé tout seul. |
 | Pas de son | Vérifie le numéro dans `Config`, et que le son appartient au même compte que le jeu. |
 
 ## Où sont les choses
@@ -129,6 +135,7 @@ StarterPlayer > StarterPlayerScripts
     Controller, View       choisissent qui est affiché transformé, et montrent le tout
     CameraRig              la caméra des 9 secondes
     Hud                    la barre de transformation et le bouton pour téléphone
+    NameTag                ton nom et ta vie au-dessus du combattant
     Input                  clavier, manette, bouton, outil
     Sounds                 le son
     AvatarVisibility       cache ton avatar, puis le rend

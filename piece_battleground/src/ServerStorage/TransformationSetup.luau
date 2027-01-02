@@ -15,10 +15,11 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local PAINTED = {
-	"Body_Torso", "Head", "Eyes", "Teeth", "Tongue", "Hair", "Arm_R_Transformed", "Arm_L_Transformed", "Leg_R_Transformed",
+	"Body_Torso", "Face", "Eyes", "Teeth", "Tongue", "Hair", "Arm_R_Transformed", "Arm_L_Transformed", "Leg_R_Transformed",
 	"Leg_L_Transformed", "Jacket", "Sash", "Shorts", "Fur_Cuffs", "Rope_Necklace", "Straw_Hat", "Straw_Hat_Band",
 }
 local BARE = { "Arm_R_Bare", "Arm_L_Bare", "Leg_R_Bare", "Leg_L_Bare", "Torso_Bare" } -- the skin under the dark coating
+local OLD_NAMES = { Head = "Face" } -- a mesh must never have the name of a bone: it would drive it, and the importer would leave the bone out
 local INK = { "Ink_Body", "Ink_Limbs", "Ink_Clothes" }
 local MAIN_BONES = { -- the game cannot pose the body without these; "Root" is not needed
 	"LowerTorso", "UpperTorso", "Head", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand",
@@ -36,36 +37,30 @@ for _, side in { "Left", "Right" } do
 end
 local FX = {
 	"FX_Ring", "FX_Wall", "FX_Pulse", "FX_Lens", "FX_SwirlR", "FX_SwirlL", "FX_PuffA", "FX_PuffB", "FX_RockA", "FX_RockB",
-	"TEX_White", "TEX_RibbonA", "TEX_RibbonB", "TEX_Smoke", "TEX_CurlR", "TEX_CurlL", "TEX_Dust", "TEX_Wind", "TEX_Whip",
+	"TEX_White", "TEX_RibbonA", "TEX_RibbonB", "TEX_Smoke", "TEX_CurlR", "TEX_CurlL", "TEX_Dust", "TEX_DustB", "TEX_Trunk", "TEX_Wind", "TEX_Whip",
 	"TEX_Shock", "TEX_Crack", "TEX_CrackStrip", "TEX_Glow", "TEX_Ember", "TEX_Flash", "TEX_Ink",
 }
 local MASK = "TEX_White" -- a white image: the whole part lights itself, so the drawn colours stay flat
 
-local HEIGHT, HEIGHT_MARGIN = 9.4, 1.4 -- studs, rest pose
-local STRENGTH = 4 -- the higher, the less the light of the game changes the drawn colours
-local TINT = 1 / (STRENGTH + 1) -- keeps the right brightness
+local HEIGHT, SHOULDERS = 9.38, 3.28 -- studs, rest pose: top to bottom, and between the two shoulder bones
 local OUTLINE = Color3.fromRGB(22, 13, 16)
--- What Import 3D can add for its own needs. The game drives the bones itself.
-local UNWANTED_CLASSES = { "Humanoid", "AnimationController", "Animator", "LuaSourceContainer", "AnimationClip", "AnimationClipProvider" }
+-- What Import 3D can add for its own needs. The game drives the bones itself. An AnimationController does nothing without its Animator.
+local UNWANTED_CLASSES = { "Humanoid", "Animator", "LuaSourceContainer", "AnimationClip", "AnimationClipProvider" }
 local UNWANTED_NAMES = { AnimSaves = true, InitialPoses = true }
 local IMPORTER_PARTS = { HumanoidRootPart = true, RootPart = true, Root = true }
 
 export type Report = { ok: boolean, errors: { string }, warnings: { string } }
 
-local known: { [string]: boolean } = {}
+local known: { [string]: string } = table.clone(OLD_NAMES)
 for _, list in { PAINTED, BARE, INK } do
 	for _, name in list do
-		known[name] = true
+		known[name] = name
 	end
 end
 
 -- "Body_Torso", "Body_Torso.001" and "Body_Torso_001" are the same part.
 local function fighterName(name: string): string?
-	if known[name] then
-		return name
-	end
-	local short = string.match(name, "^(.-)[%._]%d+$")
-	return if short and known[short] then short else nil
+	return known[name] or known[string.match(name, "^(.-)[%._]%d+$") or ""]
 end
 local function isFxName(name: string): boolean
 	local start = string.sub(name, 1, 4)
@@ -246,11 +241,13 @@ end
 
 local function checkBones(model: Model)
 	local bones: { [string]: Bone } = {}
-	local total = 0
+	local total, holders = 0, 0
 	for _, item in model:GetDescendants() do
 		if item:IsA("Bone") and not bones[item.Name] then
 			bones[item.Name] = item
 			total += 1
+		elseif item:IsA("BasePart") and item:FindFirstChildOfClass("Bone") then
+			holders += 1
 		end
 	end
 	local lost, lostExtra = {}, {}
@@ -269,13 +266,13 @@ local function checkBones(model: Model)
 		return
 	end
 	if #lost > 0 then
-		fail(`os manquants : {table.concat(lost, ", ")}. Réimporte fighter_rig.fbx en cochant « Keep Zero Influence Bones ».`)
+		fail(`os manquants : {table.concat(lost, ", ")}. Importe le fighter_rig.fbx livré avec ce jeu (pas une ancienne version), avec « Rig Type » sur Custom et « Keep Zero Influence Bones » coché.`)
 	end
 	if #lostExtra > 0 then
 		caution(`os secondaires manquants : {table.concat(lostExtra, ", ")}. Ces parties ne bougeront pas. Réimporte en cochant « Keep Zero Influence Bones ».`)
 	end
-	if #lost == 0 and #lostExtra == 0 then
-		say(`squelette complet : {total} os.`)
+	if #lost + #lostExtra == 0 then
+		say(`squelette complet : {total} os, rangés dans {holders} pièce(s).`)
 	end
 	local head, hips, left, right = bones.Head, bones.LowerTorso, bones.LeftUpperArm, bones.RightUpperArm
 	if not (head and hips and left and right) then
@@ -296,7 +293,40 @@ local function checkBones(model: Model)
 	end
 end
 
-local function setLook(model: Model, mask: Content?)
+-- Whatever unit the import has read, the body gets its real size.
+local function fixSize(model: Model)
+	local low: Vector3, high: Vector3 = Vector3.one * math.huge, Vector3.one * -math.huge
+	for _, part in meshParts(model) do
+		if fighterName(part.Name) then
+			local c, half = part.CFrame, part.Size / 2
+			local x, y, z = c.XVector * half.X, c.YVector * half.Y, c.ZVector * half.Z
+			local reach = x:Abs() + y:Abs() + z:Abs()
+			low = low:Min(c.Position - reach)
+			high = high:Max(c.Position + reach)
+		end
+	end
+	local size = high - low
+	local height = math.max(size.X, size.Y, size.Z) -- the body is taller than it is wide or deep, even lying down
+	if height <= 0 then
+		fail("le combattant n'a pas de volume. Réimporte fighter_rig.fbx.")
+		return
+	end
+	if math.abs(height / HEIGHT - 1) > 0.02 then
+		model:ScaleTo(model:GetScale() * HEIGHT / height)
+		say(string.format("taille corrigée : il mesurait %.2f studs de haut, il en mesure maintenant %.1f.", height, HEIGHT))
+	else
+		say(string.format("hauteur : %.1f studs.", height))
+	end
+	local left, right = model:FindFirstChild("LeftUpperArm", true), model:FindFirstChild("RightUpperArm", true)
+	if left and right and left:IsA("Bone") and right:IsA("Bone") then
+		local wide = (right.WorldCFrame.Position - left.WorldCFrame.Position).Magnitude
+		if math.abs(wide / SHOULDERS - 1) > 0.05 then
+			fail("les os n'ont pas la même taille que le corps. Réimporte fighter_rig.fbx en laissant « Scale Unit » sur Studs.")
+		end
+	end
+end
+
+local function setLook(model: Model, mask: Content?, paintName: string)
 	local parts: { [string]: MeshPart } = {}
 	for _, part in meshParts(model) do
 		local name = fighterName(part.Name)
@@ -328,6 +358,7 @@ local function setLook(model: Model, mask: Content?)
 	end
 
 	local blank, temporary, rigid, flat = {}, 0, {}, 0
+	local refused: string? = nil
 	for name, part in parts do
 		neverTouched(part)
 		part.Material = Enum.Material.SmoothPlastic
@@ -361,14 +392,22 @@ local function setLook(model: Model, mask: Content?)
 			temporary += 1
 		end
 		if mask then
-			local flatLook = look or Instance.new("SurfaceAppearance")
-			flatLook.ColorMapContent = image
-			flatLook.EmissiveMaskContent = mask
-			flatLook.EmissiveStrength = STRENGTH
-			flatLook.EmissiveTint = Color3.new(1, 1, 1)
-			flatLook.Color = Color3.new(TINT, TINT, TINT)
-			flatLook.Parent = part
-			flat += 1
+			local paint = look or Instance.new("SurfaceAppearance")
+			local done, problem = pcall(function() -- only Studio may write these two
+				paint.ColorMapContent = image
+				paint.EmissiveMaskContent = mask
+			end)
+			if done then
+				paint.Name = paintName -- the game finds it by this name and sets its strength and its brightness (Config.Look)
+				paint.EmissiveTint = Color3.new(1, 1, 1)
+				paint.Parent = part
+				flat += 1
+			else
+				refused = tostring(problem)
+				if not look then
+					paint:Destroy()
+				end
+			end
 		end
 	end
 	if #blank > 0 then
@@ -382,7 +421,9 @@ local function setLook(model: Model, mask: Content?)
 	if temporary > 0 then
 		caution(`{temporary} éléments ne sont pas encore envoyés sur Roblox : coche « Upload to Roblox » dans la fenêtre d'import, puis recommence.`)
 	end
-	if mask then
+	if refused then
+		caution(`couleurs à plat refusées par Studio ({refused}). Le combattant marche quand même, mais la lumière du jeu change ses couleurs.`)
+	elseif mask then
 		say(`couleurs à plat sur {flat} pièces, contour réglé.`)
 	else
 		caution("couleurs à plat pas encore réglées : importe transformation_fx.fbx puis relance cette commande.")
@@ -391,12 +432,6 @@ local function setLook(model: Model, mask: Content?)
 	local torso = parts.Body_Torso
 	if torso then
 		model.PrimaryPart = torso
-	end
-	local height = model:GetExtentsSize().Y
-	if math.abs(height - HEIGHT) <= HEIGHT_MARGIN then
-		say(string.format("hauteur : %.1f studs.", height))
-	else
-		caution(string.format("hauteur : %.1f studs au lieu de %.1f. Réimporte en changeant « Scale Unit » jusqu'à lire environ 8 × 9,5 × 6 dans « File Geometry ».", height, HEIGHT))
 	end
 end
 
@@ -421,10 +456,18 @@ local function removeExtras(model: Model)
 		say(`{#extras} éléments inutiles ajoutés par l'import ont été enlevés.`)
 	end
 	for _, item in model:GetDescendants() do
-		if item:IsA("BasePart") and not fighterName(item.Name) then
-			neverTouched(item) -- the invisible root some imports create: it can hold the bones, so it stays
-			item.CastShadow = false
-			item.Transparency = 1
+		if item:IsA("BasePart") then
+			item.Parent = model -- parts of two different models never share their bones
+			if not fighterName(item.Name) then
+				neverTouched(item) -- the invisible root made by the import: it can hold the bones, so it stays
+				item.CastShadow = false
+				item.Transparency = 1
+			end
+		end
+	end
+	for _, item in model:GetChildren() do
+		if item:IsA("Model") or item:IsA("Folder") then
+			item:Destroy() -- an empty shell now
 		end
 	end
 end
@@ -457,7 +500,7 @@ local function findFighter(): Instance?
 	return best
 end
 
-local function installFighter(home: Instance, name: string, mask: Content?)
+local function installFighter(home: Instance, name: string, mask: Content?, paintName: string)
 	local found = findFighter()
 	local old = home:FindFirstChild(name)
 	local model: Model
@@ -477,8 +520,9 @@ local function installFighter(home: Instance, name: string, mask: Content?)
 		return
 	end
 	removeExtras(model)
-	setLook(model, mask)
 	checkBones(model)
+	fixSize(model)
+	setLook(model, mask, paintName)
 	if old and old ~= model then
 		old:Destroy()
 		say("l'ancienne version a été remplacée.")
@@ -515,7 +559,7 @@ return function(): Report
 	print("1. Les effets")
 	local mask = installFx(home, names.FxAssetsName)
 	print("2. Le combattant")
-	installFighter(home, names.FighterName, mask)
+	installFighter(home, names.FighterName, mask, names.Look.PaintName)
 	waypoint("Installation de la transformation")
 
 	report.ok = #report.errors == 0

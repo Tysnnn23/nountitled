@@ -22,10 +22,11 @@ type Session = {
 	character: Model,
 	humanoid: Humanoid,
 	root: BasePart,
+	center: Vector3, -- where he transforms, fixed: the middle of the circle
 	state: State,
 	start: number, -- server time
 	nextScan: number, -- seconds since the start
-	caught: { [Model]: boolean }, -- every enemy touched by this aura; true while it still waits for the shockwave
+	caught: { [Model]: boolean }, -- every enemy hurt by this aura; true while it still waits for the shockwave
 	drainedAt: number, -- server time up to which the gauge has been used
 }
 
@@ -52,27 +53,29 @@ local function rootOf(model: Model): BasePart?
 	return if root and root:IsA("BasePart") then root else nil
 end
 
+-- An enemy in the circle is hurt once and held until the shockwave. The hold is taken again when another shockwave threw
+-- him in the meantime; while he is still flying from it, he is only marked.
 local function catch(session: Session, target: Model)
-	if session.caught[target] ~= nil or not DamageService.canHit(session.player, target) then
+	local waiting = session.caught[target]
+	if waiting == false or CombatState.isHeldBy(target, session) or not DamageService.canHit(session.player, target) then
 		return
 	end
 	local root = rootOf(target)
-	if not root or (root.Position - session.root.Position).Magnitude > Config.Aura.Radius then
+	if not root or (root.Position - session.center).Magnitude > Config.Aura.Radius then
 		return
 	end
-	if CombatState.isRagdolled(target) then
-		return -- still flying from another shockwave: the next scans will see where it lands
-	end
-	if not CombatState.immobilize(target, session, Config.Aura.MaxLock) then
+	if not CombatState.isRagdolled(target) and not CombatState.immobilize(target, session, Config.Aura.MaxLock) then
 		return
 	end
 	session.caught[target] = true
-	DamageService.deal({
-		attacker = session.player,
-		target = target,
-		amount = Config.Aura.Damage,
-		kind = "Aura",
-	})
+	if waiting == nil then
+		DamageService.deal({
+			attacker = session.player,
+			target = target,
+			amount = Config.Aura.Damage,
+			kind = "Aura",
+		})
+	end
 end
 
 local function scan(session: Session)
@@ -88,19 +91,30 @@ local function scan(session: Session)
 	end
 end
 
--- The shockwave has travelled `reach` studs: whoever it has passed is released, falls and is thrown outward.
+local function isTransforming(character: Model): boolean
+	local player = Players:GetPlayerFromCharacter(character)
+	local session = player and sessions[player]
+	return session ~= nil and session.state == "Transforming"
+end
+
+-- The shockwave has travelled `reach` studs: whoever it has passed is thrown outward, even out of the hold of another
+-- aura, which takes him again where he stands up. Only a fighter in the middle of his own 9 seconds stands firm.
 local function shock(session: Session, reach: number)
 	for target, waiting in session.caught do
 		local root = rootOf(target)
 		if not waiting or not root then
 			continue
 		end
-		local away = root.Position - session.root.Position
+		local away = root.Position - session.center
 		if away.Magnitude > reach then
 			continue
 		end
 		session.caught[target] = false
 		CombatState.release(target, session)
+		if isTransforming(target) then
+			continue
+		end
+		CombatState.free(target)
 		local flat = Vector3.new(away.X, 0, away.Z)
 		local outward = if flat.Magnitude > 0.1 then flat.Unit else session.root.CFrame.LookVector
 		CombatState.ragdoll(
@@ -113,7 +127,8 @@ end
 
 -- Session ------------------------------------------------------------------------------------------------------------
 
--- The only exit, at any moment and for any reason. Enemies still held are freed at once, without knockback.
+-- The only exit, at any moment and for any reason. Enemies still held are freed at once, without knockback. A
+-- transformation that used less than MinUse seconds of the gauge pays the difference: the aura is never free.
 local function close(session: Session)
 	local player = session.player
 	if sessions[player] ~= session then
@@ -124,6 +139,8 @@ local function close(session: Session)
 		CombatState.release(target, session)
 	end
 	CombatState.release(session.character, session)
+	local used = math.max(session.drainedAt - session.start - Config.Transformation.Duration, 0)
+	GaugeService.drain(player, Config.Transformation.MinUse - used)
 	publish(player, "Normal")
 end
 
@@ -136,18 +153,18 @@ end
 
 local function stepTransforming(session: Session, now: number)
 	local t = now - session.start
-	if t <= Timeline.SHOCK then
-		if t >= session.nextScan then
-			session.nextScan = t + Config.Aura.ScanEvery
-			scan(session)
-		end
+	local isOver = t >= Config.Transformation.Duration
+	if t >= session.nextScan or isOver then
+		session.nextScan = t + Config.Aura.ScanEvery
+		scan(session) -- also behind the shockwave: who walks in then is caught and thrown in the same step
+	end
+	if t > Timeline.SHOCK then
+		shock(session, Timeline.shock(t) * Config.Aura.Radius)
+	end
+	if not isOver then
 		return
 	end
-	shock(session, Timeline.shock(t) * Config.Aura.Radius)
-	if t < Config.Transformation.Duration then
-		return
-	end
-	-- Left over: somebody moved out of the circle by another script. Free, but too far to be thrown.
+	-- Left over: thrown out of the circle by another shockwave, or moved by another script.
 	for target in session.caught do
 		CombatState.release(target, session)
 	end
@@ -213,12 +230,17 @@ local function begin(player: Player): boolean
 		TransformationService.notify(player, refusal)
 		return false
 	end
+	if not CombatState.land(body.character, Config.Transformation.LandReach) then
+		TransformationService.notify(player, "Impossible en plein vol : pose-toi d'abord.")
+		return false
+	end
 	local now = Workspace:GetServerTimeNow()
 	local session: Session = {
 		player = player,
 		character = body.character,
 		humanoid = body.humanoid,
 		root = body.root,
+		center = body.root.Position,
 		state = "Transforming",
 		start = now,
 		nextScan = 0,
@@ -226,7 +248,6 @@ local function begin(player: Player): boolean
 		drainedAt = now,
 	}
 	sessions[player] = session
-	CombatState.land(body.character, Config.Transformation.LandReach)
 	-- The same lock as the enemies, so that two transformations close to each other cannot mix up the saved values.
 	CombatState.immobilize(body.character, session, Config.Transformation.Duration + 1)
 	publish(player, "Transforming", now)

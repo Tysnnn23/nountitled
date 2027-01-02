@@ -4,9 +4,10 @@
 -- whatever turn, size or bone axes the importer chose. A pose is then a rigid move ("skin") from the rest body to the posed body,
 -- one per bone name: bones that exist several times (one set in each mesh) all receive the same one.
 --
--- Following the player: every part of the copy is ANCHORED and placed from HumanoidRootPart.CFrame once per frame, before rendering.
--- That is as exact as a weld (same frame, no lag) and, unlike a weld, it can never act on the player: no shared assembly, no mass,
--- no rebuild of the joints each time the growth resizes the meshes.
+-- One set of bones can serve every mesh, but Roblox only lets a mesh use the bones of another part while the two are joined, inside
+-- the same model and the same assembly (two anchored parts are two assemblies). So one part carries all the others with welds: the one
+-- that holds the bones, usually the RootPart made by the importer. It alone is anchored, and it is placed from HumanoidRootPart.CFrame
+-- once per frame, before rendering: same frame, no lag, and nothing that can ever act on the player.
 local Workspace = game:GetService("Workspace")
 
 local Config = require(script.Parent.Config)
@@ -96,7 +97,7 @@ local function follow(s: Spring, anchor: Vector3, frequency: number, damping: nu
 end
 
 -- ------------------------------------------------------------------ reading the import
-type Link = { name: string, parent: string?, rest: CFrame, inverse: CFrame, bones: { Bone } } -- bones that share name, parent and rest place
+type Link = { name: string, parent: string?, anchor: Vector3, rest: CFrame, inverse: CFrame, bones: { Bone } } -- bones that share name, parent and rest place; anchor: rest place of the parent
 type Ring = { centre: string, names: { string }, middle: Vector3, arms: { Vector3 } }
 
 local RINGS = { -- centre bone -> volume bones
@@ -108,6 +109,19 @@ local RINGS = { -- centre bone -> volume bones
 	{ "RightUpperLeg", "RightLegVolume", 3 },
 	{ "LeftUpperLeg", "LeftLegVolume", 3 },
 } :: { { any } }
+
+type Coat = { kind: string, painted: BasePart?, bare: BasePart? }
+local COATS = { -- kind, painted mesh, its twin in bare skin just below
+	{ "arms", "Arm_R_Transformed", "Arm_R_Bare" },
+	{ "arms", "Arm_L_Transformed", "Arm_L_Bare" },
+	{ "legs", "Leg_R_Transformed", "Leg_R_Bare" },
+	{ "legs", "Leg_L_Transformed", "Leg_L_Bare" },
+	{ "marks", "Body_Torso", "Torso_Bare" },
+}
+local isBare: { [string]: boolean } = {}
+for _, info in COATS do
+	isBare[info[3]] = true
+end
 
 local function restWorld(bone: Instance): CFrame? -- rest place in the world, without any Transform
 	local parent = bone.Parent
@@ -126,17 +140,19 @@ local function near(a: CFrame, b: CFrame): boolean
 	return (a.Position - b.Position).Magnitude < 2e-3 and a.XVector:Dot(b.XVector) > 0.99999 and a.YVector:Dot(b.YVector) > 0.99999
 end
 
-type Import = { rest: { [string]: Vector3 }, links: { Link }, parts: { BasePart }, places: { CFrame }, scale: number }
+type Import = { rest: { [string]: Vector3 }, links: { Link }, parts: { BasePart }, base: BasePart, place: CFrame, scale: number } -- base: the part that carries the others, resting at place
 local function read(model: Model): (Import?, string?)
 	local first: { [string]: CFrame } = {}
 	local found: { { bone: Bone, world: CFrame } } = {}
 	local parts: { BasePart } = {}
+	local held: { [Instance]: number } = {} -- part -> how many bones it holds
 	for _, item in model:GetDescendants() do
 		if item:IsA("Bone") then
-			local world = restWorld(item)
-			if world then
+			local world, holder = restWorld(item), item:FindFirstAncestorWhichIsA("BasePart")
+			if world and holder then
 				table.insert(found, { bone = item, world = world })
 				first[item.Name] = first[item.Name] or world
+				held[holder] = (held[holder] or 0) + 1
 			end
 		elseif item:IsA("BasePart") then
 			table.insert(parts, item)
@@ -145,6 +161,13 @@ local function read(model: Model): (Import?, string?)
 	for _, name in NEEDED do
 		if not first[name] then
 			return nil, name
+		end
+	end
+	local base = parts[1]
+	for _, part in parts do
+		local more = (held[part] or 0) - (held[base] or 0)
+		if more > 0 or (more == 0 and isBare[base.Name]) then -- a bare twin is the last choice: it goes once it is covered
+			base = part
 		end
 	end
 	-- upright axis from the root to the pelvis, facing from the shoulders
@@ -161,8 +184,8 @@ local function read(model: Model): (Import?, string?)
 	end
 	local scale = across.Magnitude / REST_SHOULDERS.Magnitude
 	local right = flat.Unit
-	local base = CFrame.fromMatrix(pelvis - up * REST_PELVIS_HEIGHT * scale, right, up, right:Cross(up)) * CFrame.Angles(0, math.atan2(REST_SHOULDERS.Z, REST_SHOULDERS.X), 0)
-	local toDesign = base:Inverse()
+	local origin = CFrame.fromMatrix(pelvis - up * REST_PELVIS_HEIGHT * scale, right, up, right:Cross(up)) * CFrame.Angles(0, math.atan2(REST_SHOULDERS.Z, REST_SHOULDERS.X), 0)
+	local toDesign = origin:Inverse()
 	local function design(world: CFrame): CFrame
 		local c = toDesign * world
 		return c.Rotation + c.Position / scale
@@ -189,28 +212,16 @@ local function read(model: Model): (Import?, string?)
 		if group then
 			table.insert(group.bones, bone)
 		else
-			table.insert(links, { name = name, parent = above, rest = place, inverse = place:Inverse(), bones = { bone } })
+			table.insert(links, { name = name, parent = above, anchor = if above then rest[above] else Vector3.zero, rest = place, inverse = place:Inverse(), bones = { bone } })
 		end
 	end
-	local places: { CFrame } = {}
-	for i, part in parts do
-		places[i] = design(part.CFrame)
-	end
-	return { rest = rest, links = links, parts = parts, places = places, scale = scale }, nil
+	return { rest = rest, links = links, parts = parts, base = base, place = design(base.CFrame), scale = scale }, nil
 end
 
--- ------------------------------------------------------------------ the look: coating and size
-type Coat = { kind: string, painted: BasePart?, bare: BasePart? }
-local COATS = {
-	{ "arms", "Arm_R_Transformed", "Arm_R_Bare" },
-	{ "arms", "Arm_L_Transformed", "Arm_L_Bare" },
-	{ "legs", "Leg_R_Transformed", "Leg_R_Bare" },
-	{ "legs", "Leg_L_Transformed", "Leg_L_Bare" },
-	{ "marks", "Body_Torso", "Torso_Bare" },
-}
-
--- Size of each muscle group before the growth, as a share of the final one.
-local SLIM = { torso = 0.66, arms = 0.62, fists = 0.6, legs = 0.72 }
+-- ------------------------------------------------------------------ the body
+-- Size of each muscle group before the growth, as a share of the final one. Forearms have no volume bones: thin arms and fists around
+-- them would make clubs, so the arms start almost full and swell past their size when the air goes through.
+local SLIM = { torso = 0.66, arms = 0.94, fists = 0.56, legs = 0.72 }
 
 export type Rig = typeof(setmetatable(
 	{} :: {
@@ -220,8 +231,8 @@ export type Rig = typeof(setmetatable(
 		rest: { [string]: Vector3 },
 		links: { Link },
 		parts: { BasePart },
-		places: { CFrame },
-		frames: { CFrame },
+		base: BasePart, -- carries the other parts
+		place: CFrame, -- of the base, at rest
 		unit: number, -- ScaleTo value that gives the design size
 		size: number, -- current size, 1 = final
 		applied: number, -- size the meshes really have
@@ -299,24 +310,36 @@ function Rig.new(template: Model, character: Model): Rig?
 	end
 	local model = template:Clone()
 	for _, item in model:GetDescendants() do
-		if item:IsA("JointInstance") or item:IsA("WeldConstraint") or item:IsA("Constraint") or item:IsA("LuaSourceContainer") or item:IsA("Humanoid") or item:IsA("AnimationController") or item:IsA("Animator") then
-			item:Destroy() -- an Animator would overwrite the bones, a joint would hold the parts back
+		if item:IsA("JointInstance") or item:IsA("WeldConstraint") or item:IsA("Constraint") or item:IsA("LuaSourceContainer") or item:IsA("Humanoid") or item:IsA("Animator") then
+			item:Destroy() -- an Animator would overwrite the bones; the links between the parts are made again below
 		end
 	end
 	local import, missing = read(model)
-	if not import or #import.parts == 0 then
-		warn(`[Transformation] Le modèle « {template.Name} » n'est pas utilisable : os « {missing or "MeshPart"} » introuvable. Réimportez le FBX avec son squelette.`)
+	if not import then
+		warn(`[Transformation] Le modèle « {template.Name} » n'est pas utilisable : os « {missing} » introuvable. Réimportez le FBX avec son squelette.`)
 		model:Destroy()
 		return nil
 	end
 	local seen: Import = import
+	local base, look = seen.base, Config.Look
 	for _, part in seen.parts do
-		part.Anchored = true
+		part.Anchored = part == base
 		part.CanCollide = false
 		part.CanTouch = false
 		part.CanQuery = false
 		part.Massless = true
 		part.LocalTransparencyModifier = 1
+		if part ~= base then
+			local weld = Instance.new("Weld")
+			weld.C0 = base.CFrame:ToObjectSpace(part.CFrame)
+			weld.Part0, weld.Part1 = base, part
+			weld.Parent = part
+		end
+		local paint = part:FindFirstChild(look.PaintName)
+		if paint and paint:IsA("SurfaceAppearance") then
+			paint.EmissiveStrength = look.PaintGlow
+			paint.Color = Color3.new(look.PaintTint, look.PaintTint, look.PaintTint)
+		end
 	end
 	local coats: { Coat } = {}
 	local function mesh(name: string): BasePart?
@@ -332,7 +355,7 @@ function Rig.new(template: Model, character: Model): Rig?
 	end
 	local dirs, rings = facts(seen.rest)
 	local springs: { [string]: Spring } = {}
-	for _, name in { "Belly", "Arms", "Hat", "Jacket", "Tail1", "Tail2", "Tail3" } do
+	for _, name in { "Belly", "Arms", "Shorts", "Hat", "Lying", "Jacket", "Tail1", "Tail2", "Tail3" } do
 		springs[name] = spring()
 	end
 	local self: Rig = setmetatable({
@@ -342,10 +365,10 @@ function Rig.new(template: Model, character: Model): Rig?
 		rest = seen.rest,
 		links = seen.links,
 		parts = seen.parts,
-		places = seen.places,
-		frames = table.create(#seen.parts, CFrame.identity),
+		base = base,
+		place = seen.place,
 		unit = model:GetScale() / seen.scale,
-		size = Config.Look.StartScale,
+		size = look.StartScale,
 		applied = 0,
 		rings = rings,
 		coats = coats,
@@ -396,11 +419,11 @@ function Rig._ground(self: Rig)
 	self.ground = root.CFrame * CFrame.new(0, -(height + root.Size.Y / 2), 0)
 end
 
--- Model:ScaleTo is the only way to resize skinned meshes together with their bones. It visits every instance, so it is called in steps
--- of 0.4 % (about 14 times per second during the growth, never afterwards); the eye cannot see them.
+-- Model:ScaleTo is the only way to resize skinned meshes together with their bones. It visits every instance and touches every mesh, so
+-- it is called in few steps, and never after the growth. In between, _apply spreads the bones to the exact size: nothing jumps.
 function Rig._resize(self: Rig)
 	local step = math.abs(self.size - self.applied)
-	if step == 0 or (step < 0.004 * self.size and self.size ~= 1) then
+	if step == 0 or (step < Config.Look.GrowthStep * self.size and self.size ~= 1) then
 		return
 	end
 	self.applied = self.size
@@ -411,29 +434,32 @@ function Rig._place(self: Rig)
 	if self.dead then
 		return
 	end
-	local ground, size, frames = self.ground, self.applied, self.frames
-	for i, place in self.places do
-		frames[i] = ground * (place.Rotation + place.Position * size)
-	end
-	Workspace:BulkMoveTo(self.parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
+	local place = self.place
+	self.base.CFrame = self.ground * (place.Rotation + place.Position * self.applied) -- the welds bring the others
 end
 
 -- ------------------------------------------------------------------ colours and muscles at time t of the 9 seconds
 function Rig._fade(self: Rig, kind: string, share: number)
-	local old = self.coat[kind]
-	if old == share or (old and math.abs(old - share) < 0.004 and share > 0 and share < 1) then
+	local steps = Config.Look.CoatSteps
+	share = math.floor(share * steps) / steps
+	if self.coat[kind] == share then
 		return
 	end
 	self.coat[kind] = share
 	for _, coat in self.coats do
-		if coat.kind == kind then
-			local painted, bare = coat.painted, coat.bare
-			if painted then
-				painted.Transparency = if bare then 1 - share else 0
-			end
-			if bare then
-				bare.Transparency = if share >= 1 and painted then 1 else 0
-			end
+		local painted, bare = coat.painted, coat.bare
+		if coat.kind ~= kind or not painted or not bare then
+			continue -- without its twin a painted mesh stays as it was imported: visible
+		end
+		painted.Transparency = 1 - share
+		if share < 1 then
+			continue
+		elseif bare == self.base then
+			bare.Transparency = 1 -- it holds the bones of everybody
+		else -- a skinned mesh left at Transparency 1 can hide the whole body at the edge of the screen
+			coat.bare = nil
+			table.remove(self.parts, table.find(self.parts, bare))
+			bare:Destroy()
 		end
 	end
 end
@@ -447,8 +473,8 @@ function Rig._look(self: Rig, t: number)
 	local chest = smooth(1.7, 2.3, t) * (1 - smooth(2.4, 3.2, t))
 	local legs = smooth(2.2, 2.7, t) * (1 - smooth(2.8, 3.5, t))
 	grown.torso = SLIM.torso + (1 - SLIM.torso) * growth.chest + 0.14 * chest
-	grown.rightArm = SLIM.arms + (1 - SLIM.arms) * growth.arms + 0.1 * chest
-	grown.leftArm = SLIM.arms + (1 - SLIM.arms) * early.arms + 0.55 * balloon
+	grown.rightArm = SLIM.arms + (1 - SLIM.arms) * growth.arms + 0.14 * chest
+	grown.leftArm = SLIM.arms + (1 - SLIM.arms) * early.arms + 0.34 * balloon
 	grown.rightFist = SLIM.fists + (1 - SLIM.fists) * growth.fists
 	grown.leftFist = SLIM.fists + (1 - SLIM.fists) * early.fists + 0.35 * balloon
 	grown.legs = SLIM.legs + (1 - SLIM.legs) * growth.legs + 0.16 * legs
@@ -544,7 +570,7 @@ function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vec
 	points[side .. "Fist"] = low * rest[side .. "Hand"] + fore * (FIST_LENGTH * fist)
 end
 
-function Rig._leg(self: Rig, side: string, hips: CFrame, lift: Vector3)
+function Rig._leg(self: Rig, side: string, hips: CFrame, lift: Vector3, lag: Vector3)
 	local rest, skin, dirs, pose = self.rest, self.skin, self.dirs, self.pose
 	local right = side == "Right"
 	local place = (if right then pose.RFoot else pose.LFoot) + lift
@@ -575,13 +601,13 @@ function Rig._leg(self: Rig, side: string, hips: CFrame, lift: Vector3)
 	name = side .. "Foot"
 	skin[name] = about(ankle, flat * REST_SOLE[side]:Inverse(), rest[name])
 	local thick = self.grown.legs * (if right then pose.Legs.X else pose.Legs.Y)
-	self:_swell(side .. "LegVolume", thick, thick, Vector3.zero)
+	self:_swell(side .. "LegVolume", thick, thick, skin[side .. "UpperLeg"]:VectorToObjectSpace(lag))
 	self.points[side .. "Foot"] = ankle + flat * BALL
 end
 
 local function limited(x: Vector3, most: number): Vector3
 	local m = x.Magnitude
-	return if m > most then x * (most / m) else x
+	return if m > 1e-4 then x * (most * math.tanh(m / most) / m) else x -- gently: a hard stop would show
 end
 
 function Rig._solve(self: Rig, dt: number)
@@ -605,7 +631,7 @@ function Rig._solve(self: Rig, dt: number)
 	local ring = self.rings.TorsoVolume
 	local width, depth = self.grown.torso * pose.Torso.X, self.grown.torso * pose.Torso.Z
 	local middle = chest * (if ring then ring.middle else rest.UpperTorso + v(0, 1.2, 0))
-	local belly = lag("Belly", middle, 15, 0.26, 0.34)
+	local belly = lag("Belly", middle, 15, 0.26, 0.5)
 	self:_swell("TorsoVolume", width, depth, turn:VectorToObjectSpace(belly + v(0, -pose.Torso.Y, 0)))
 
 	local neck = chest * swollen(ring, rest.Head, width, depth) + belly * 0.35
@@ -615,15 +641,18 @@ function Rig._solve(self: Rig, dt: number)
 	points.Chest = middle
 	points.Back = middle + turn * (REST_CHEST.ZVector * (1.15 * depth))
 
-	-- hat on its string: stands behind the neck, pushed away when the head goes back, slides down on the back when the chest bends
+	-- hat on its string: stands behind the neck, pushed away when the head goes back, slides down on the back when the chest bends,
+	-- and a little with the left shoulder, whose collar carries it
 	if rest.Hat then
 		local swingBy = lag("Hat", points.Head, 12, 0.3, 0.55)
 		local open = (pose.Chest.X - pose.Head.X) / 45 -- above 0: head bent backwards compared with the chest
-		local away, lying = clamp(open, 0, 1.15), smooth(20, 44, pose.Chest.X)
+		local place = v(clamp(open, 0, 1.15), max(smooth(20, 44, pose.Chest.X), 0.34 * (1 - smooth(-0.6, 0.2, pose.LArm.Unit.Y))), 0)
+		place += follow(springs.Lying, place, 11, 0.85, dt) -- the string lets it slip, never jump
+		local away, lying = place.X, place.Y
 		local hang = CFrame.Angles(rad(-24 + 16 * away + 40 * lying) + swingBy.Z * 0.15 + swingBy.Y * 0.2, 0, -swingBy.X * 0.35)
 		local string_ = swollen(ring, v(0.08, 5.75, -0.35), width, depth)
 		skin.Hat = about(chest * string_, turn * REST_CHEST * hang * REST_CHEST:Inverse(), v(0.2, 5.75, -0.35))
-			+ turn * (REST_CHEST.ZVector * (0.2 * away - 0.15 * lying) - REST_CHEST.YVector * (1.5 * lying))
+			+ turn * (REST_CHEST.ZVector * (0.2 * away - 0.4 * lying) - REST_CHEST.YVector * (1.5 * lying))
 	end
 	if rest.JacketBack then
 		local flap = lag("Jacket", middle, 8.5, 0.3, 0.9)
@@ -633,10 +662,11 @@ function Rig._solve(self: Rig, dt: number)
 	end
 
 	local heavy = lag("Arms", middle, 10.5, 0.34, 0.42)
-	self:_arm("Right", chest, turn, heavy * 0.55)
-	self:_arm("Left", chest, turn, heavy * 0.45)
-	self:_leg("Right", hips, up)
-	self:_leg("Left", hips, up)
+	self:_arm("Right", chest, turn, heavy * 0.75)
+	self:_arm("Left", chest, turn, heavy * 0.6)
+	local shorts = lag("Shorts", hips * rest.LowerTorso, 13, 0.24, 0.3)
+	self:_leg("Right", hips, up, shorts)
+	self:_leg("Left", hips, up, shorts)
 
 	-- sash: three links that hang, and fly up when the body drops
 	local places = { rest.SashTail1, rest.SashTail2, rest.SashTail3 }
@@ -661,15 +691,19 @@ end
 
 -- ------------------------------------------------------------------ skin -> Bone.Transform
 -- A bone must end up at skin * rest; its parent is at parentSkin * parentRest and the import gives rest = parentRest * bone.CFrame,
--- hence Transform = rest^-1 * parentSkin^-1 * skin * rest. Lengths are then multiplied by the size of the model.
+-- hence Transform = rest^-1 * parentSkin^-1 * skin * rest. Lengths are then multiplied by the size of the meshes, plus what the growth
+-- has added since the last ScaleTo: that much further along the way from the parent to the bone.
 function Rig._apply(self: Rig)
 	local skin, size = self.skin, self.applied
+	local ahead = self.size - size
 	for _, link in self.links do
 		local mine = skin[link.name]
 		if mine then
 			local above = if link.parent then skin[link.parent] else nil
-			local move = link.inverse * (if above then above:Inverse() * mine else mine) * link.rest
-			move = move.Rotation + move.Position * size
+			local turn = if above then above:Inverse() * mine else mine
+			local move = link.inverse * turn * link.rest
+			local way = turn * link.rest.Position - (if above then link.anchor else Vector3.zero)
+			move = move.Rotation + (move.Position * size + link.inverse:VectorToWorldSpace(way) * ahead)
 			for _, bone in link.bones do
 				bone.Transform = move
 			end
@@ -709,6 +743,9 @@ function Rig.Transformation(self: Rig, t: number, dt: number)
 	end
 	t = clamp(t, 0, Timeline.DURATION)
 	self.mode = "Transformation"
+	if t < Timeline.DURATION then
+		self.phase = (t - Timeline.DURATION) / Config.Animation.IdlePeriod -- below 0: the bounce lands at the end of the 9 seconds
+	end
 	self:_ground()
 	self:_show(t >= Timeline.SWAP)
 	local time = self:_far(dt)
@@ -730,7 +767,8 @@ function Rig._switch(self: Rig, mode: string)
 	if self.mode == mode then
 		return
 	end
-	self.gapAge = if self.mode == "" then math.huge else 0 -- nothing to leave when the body has just appeared
+	-- nothing to leave when the body has just appeared, or when the 9 seconds end in the same bounce
+	self.gapAge = if self.mode == "" or (self.mode == "Transformation" and mode == "Ground") then math.huge else 0
 	self.mode = mode
 	Poses.copy(self.pose, self.gap)
 end
@@ -738,10 +776,6 @@ end
 function Rig.Transformed(self: Rig, dt: number, motion: Motion)
 	if self.dead then
 		return
-	end
-	if self.mode == "Transformation" and self.beat < Poses.beat(Timeline.DURATION) then
-		self.beat = Poses.beat(Timeline.DURATION)
-		self.landed += 1 -- the last landing falls exactly on the end of the 9 seconds
 	end
 	self:_ground()
 	self:_show(true)
@@ -837,7 +871,7 @@ end
 function Rig.Point(self: Rig, name: string): CFrame
 	local ground = self.ground
 	local place = self.points[name]
-	return if place and name ~= "Ground" then ground.Rotation + ground * (place * self.applied) else ground
+	return if place and name ~= "Ground" then ground.Rotation + ground * (place * self.size) else ground
 end
 
 function Rig.SetVisible(self: Rig, alpha: number)

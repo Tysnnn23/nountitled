@@ -1,6 +1,7 @@
 --!strict
 -- The sound of the 9 seconds, heard from the character. Started in the middle for someone who arrives late.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 
@@ -22,6 +23,19 @@ local function soundId(): string?
 		warn("[Transformation] Aucun son : importez transformation.ogg puis mettez son identifiant dans Config.Sound.TransformationId.")
 	end
 	return nil
+end
+
+-- A copy that is never played and keeps the file ready, so that the first transformation is heard from its beginning.
+function Sounds.stock(): Sound?
+	local id = soundId()
+	if not id then
+		return nil
+	end
+	local sound = Instance.new("Sound")
+	sound.Name = "TransformationSoundReady"
+	sound.SoundId = id
+	sound.Parent = SoundService
+	return sound
 end
 
 -- t: seconds since the start of the transformation. nil when there is nothing to play.

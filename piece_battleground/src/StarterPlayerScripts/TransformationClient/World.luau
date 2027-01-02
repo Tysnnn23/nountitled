@@ -1,5 +1,5 @@
 --!strict
--- The solid world, without the players: what the camera must not cross and what the feet stand on.
+-- The world without the players: what the camera must not cross and what holds a character up.
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
@@ -10,9 +10,14 @@ local params = RaycastParams.new()
 params.FilterType = Enum.RaycastFilterType.Exclude
 params.RespectCanCollide = true
 params.IgnoreWater = true
+local sea = RaycastParams.new()
+sea.FilterType = Enum.RaycastFilterType.Include
+sea.IgnoreWater = false
+local SKY = 30 -- studs above a swimmer: a ray that starts inside the water does not see it
+local LADDER = Vector3.new(1.5, 3, 2.5) -- box in front of the chest and the knees
 local refreshed = -math.huge
 
-local function solid(): RaycastParams
+local function solid(): RaycastParams -- also refreshes `sea`
 	local now = os.clock()
 	if now - refreshed > REFRESH then
 		refreshed = now
@@ -23,6 +28,7 @@ local function solid(): RaycastParams
 			end
 		end
 		params.FilterDescendantsInstances = characters
+		sea.FilterDescendantsInstances = { Workspace.Terrain }
 	end
 	return params
 end
@@ -36,8 +42,24 @@ function World.clear(from: Vector3, direction: Vector3, length: number, radius: 
 	return if hit then math.min(hit.Distance, length) else length
 end
 
-function World.hasGround(from: Vector3, length: number): boolean
-	return Workspace:Raycast(from, Vector3.new(0, -length, 0), solid()) ~= nil
+-- Ground under the feet, `length` studs below the centre, or water to swim in, or a ladder to climb: not in the air.
+-- Asked to the world and not to the Humanoid, whose state is only sure for the player who owns it.
+function World.holds(root: BasePart, length: number): boolean
+	local from = root.Position
+	if Workspace:Raycast(from, Vector3.new(0, -length, 0), solid()) then
+		return true
+	end
+	local surface = Workspace:Raycast(from + Vector3.new(0, SKY, 0), Vector3.new(0, -SKY - length, 0), sea)
+	if surface and surface.Material == Enum.Material.Water then
+		return true
+	end
+	-- By bounds: a ray could pass between the bars.
+	for _, part in Workspace:GetPartBoundsInBox(root.CFrame * CFrame.new(0, -0.5, -1.25), LADDER) do
+		if part:IsA("TrussPart") then
+			return true
+		end
+	end
+	return false
 end
 
 -- From the centre of the root part down to the feet.
