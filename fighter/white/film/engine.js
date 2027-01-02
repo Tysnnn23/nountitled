@@ -20,11 +20,11 @@ const quad=(u,f,o={})=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new 
 export const SUN=V(-.45,.80,.55).normalize();
 const LIT=`const vec3 SUN=vec3(-.4202,.7470,.5136);uniform vec4 bolt;uniform vec3 boltC,fog;uniform float uW,fogK;vec3 fin(vec3 c,vec3 w){c+=boltC*bolt.w*exp(-length(w-bolt.xyz)*.22)*(.3+c);c=mix(c,vec3(1.),uW);return mix(c,fog,1.-exp(-max(length(w-cameraPosition)-26.,0.)*fogK));}`;
 export const env={uT:T,fog:{value:C('#a9d4f2')},fogK:{value:.010},bolt:{value:new THREE.Vector4(0,0,0,0)},boltC:{value:C('#ff4a5a')},uW:{value:0},uBlur:{value:0}};
-const skyM=quad({uI:{value:new THREE.Matrix4()},uT:T,uW:env.uW},NO+`varying vec2 v;uniform mat4 uI;uniform float uT,uW;
+const skyM=quad({uI:{value:new THREE.Matrix4()},uT:T,uW:env.uW,uZ:{value:1}},NO+`varying vec2 v;uniform mat4 uI;uniform float uT,uW,uZ;
 float wo(vec2 p){vec2 i=floor(p),f=fract(p);float d=9.;for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){vec2 g=vec2(x,y);vec2 o=vec2(h2(i+g),h2(i+g+31.7));d=min(d,length(g+o-f));}return 1.-d;}
 float cu(vec2 p){float b=fb(p*.55+3.)*1.25-.18;return b+.34*wo(p*1.1)+.20*wo(p*2.4+5.)+.11*wo(p*5.1+2.)+.05*wo(p*11.)-.52;}
 void main(){vec4 a=uI*vec4(v*2.-1.,1.,1.);vec3 d=normalize(a.xyz/a.w-cameraPosition);float h=max(d.y,0.);vec3 c=mix(vec3(.62,.86,.98),vec3(.10,.50,.88),smoothstep(.0,.55,h));
-vec2 q=vec2(atan(d.x,-d.z)*3.0,h*4.6)+vec2(uT*.05,0.);float k=smoothstep(.80,.10,h)*.16-.10,f=cu(q)+k,g=cu(q+vec2(-.16,.20))+k;float m=smoothstep(.20,.235,f);float s=f-g;
+vec2 q=vec2(atan(d.x*uZ,-d.z*uZ)*3.0,h*4.6)+vec2(uT*.05,0.);float k=smoothstep(.80,.10,h)*.16-.10,f=cu(q)+k,g=cu(q+vec2(-.16,.20))+k;float m=smoothstep(.20,.235,f);float s=f-g;
 vec3 cl=mix(vec3(.66,.76,.93),vec3(.86,.91,.99),smoothstep(-.06,-.02,s));cl=mix(cl,vec3(1.),smoothstep(.015,.05,s+.10*smoothstep(.3,.0,f-.2)));float str=smoothstep(.55,.62,fb(q*vec2(.9,5.)+9.))*.35*(1.-m);c=mix(c,vec3(.88,.95,1.),str);c=mix(c,cl,m);c=mix(c,vec3(.80,.92,.98),exp(-h*9.)*.55);gl_FragColor=vec4(mix(c,vec3(1.),uW*.6),1.);}`);skyM.renderOrder=-20;sc.add(skyM);
 // everything static of the map in one geometry; aM = material
 const WV='attribute float aM;varying vec3 w,n,o;varying float m;void main(){w=(modelMatrix*vec4(position,1.)).xyz;n=normal;m=aM;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}';
@@ -207,7 +207,7 @@ export function begin(t){T.value=t;for(const q of RB)q.n=0;rgN=pfN=0;for(const m
  post.uBl.value=.22;post.uCA.value=.0008;post.uR.value.set(0,0,0);post.uInk.value=0;post.uFl.value.set(1,1,1,0);post.uVg.value=.16;post.uFa.value=1;post.uSm.value.set(0,0);post.uSat.value=1}
 export function look(p,q,f=30,roll=0,up=[0,1,0]){cam.position.set(...p);cam.fov=f;cam.up.set(...up);cam.lookAt(...q);cam.rotateZ(roll*D);cam.updateProjectionMatrix();cam.updateMatrixWorld(true);cam.matrixWorldInverse.copy(cam.matrixWorld).invert()}
 export function draw(){pfM.visible=pfN>0;pfG.instanceCount=pfN;pfA.needsUpdate=pfB.needsUpdate=true;for(const q of RB){q.g.setDrawRange(0,q.n*(NP-1)*6);q.g.attributes.position.needsUpdate=q.g.attributes.aU.needsUpdate=true;q.m.visible=q.n>0}
- skyM.material.uniforms.uI.value.multiplyMatrices(cam.matrixWorld,cam.projectionMatrix.clone().invert());r.setRenderTarget(rA);r.setClearColor(0,1);r.clear(true,true,true);r.render(sc,cam);pBr.material.uniforms.a.value=rA.texture;pass(pBr,b1);const bl=(s,d,x,y)=>{pBl.material.uniforms.a.value=s.texture;pBl.material.uniforms.d.value.set(x,y);pass(pBl,d)};
+ skyM.material.uniforms.uZ.value=cam.getWorldDirection(a_).z>0?-1:1;skyM.material.uniforms.uI.value.multiplyMatrices(cam.matrixWorld,cam.projectionMatrix.clone().invert());r.setRenderTarget(rA);r.setClearColor(0,1);r.clear(true,true,true);r.render(sc,cam);pBr.material.uniforms.a.value=rA.texture;pass(pBr,b1);const bl=(s,d,x,y)=>{pBl.material.uniforms.a.value=s.texture;pBl.material.uniforms.d.value.set(x,y);pass(pBl,d)};
  bl(b1,b2,1.3/(W>>2),0);bl(b2,b1,0,1.3/(H>>2));bl(b1,b4,1.2/(W>>4),0);bl(b4,b3,0,1.2/(H>>4));pass(pF,null)}
 // final picture: 16:9 with black bars, title and subtitles drawn on top
 const CW=W,CH=Math.round(W*9/16),out=document.createElement('canvas');out.width=CW;out.height=CH;export const ui=out.getContext('2d'),Y0=(CH-H)/2,U=W/1920;
