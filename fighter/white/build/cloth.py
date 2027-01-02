@@ -1,6 +1,7 @@
 """Jacket, sleeves, buttons, trousers, fur, sash, straw hat, sandals."""
 from kit import *
 import body as B_
+from mathutils.bvhtree import BVHTree
 from scipy.interpolate import CubicSpline
 
 
@@ -480,6 +481,36 @@ def sandal():
     return sole, under, (V, F, uv)
 
 
+def cord():
+    """the hat's string: round the neck, tied in a small bow on the chest."""
+    V, F = B_.torso()[:2]
+    tree = BVHTree.FromPolygons(V.tolist(), [tuple(map(int, q)) for q in F])
+    hit = lambda o, d: np.array([tree.ray_cast(a, b)[0] for a, b in zip(o.tolist(), np.broadcast_to(d, o.shape).tolist())], float)
+
+    def lay(x, z, gap):
+        return hit(np.stack([x, 0 * x - 1, z], 1), np.array([0., 1, 0])) - [0, gap, 0]
+    th = np.linspace(0, np.pi, 40)
+    z = 3.985 - .255 * smooth(1.35, np.pi, th) ** 1.2
+    d = np.stack([np.sin(th), np.cos(th), 0 * th], 1)
+    P = hit(np.stack([0 * th, 0 * th - .05, z], 1) + d * .6, -d)
+    P = P + d * .016
+    parts = []
+    r = lambda n, a=.0105: np.full(n, a) * np.interp(np.linspace(0, 1, n), [0, .03, .97, 1], [.5, 1, 1, .5])
+    for s in (1, -1):
+        parts.append(sweep(path(P * [s, 1, 1], 70), r(70), r(70), 10, up=(0, 0, 1)))
+        q = path([(.004 * s, 3.728), (.050 * s, 3.762), (.092 * s, 3.748), (.096 * s, 3.712), (.055 * s, 3.700), (.004 * s, 3.726)], 50)
+        L = lay(q[:, 0], q[:, 1], .020)
+        parts.append(sweep(L, r(50, .0095), r(50, .0095), 10, up=(0, -1, 0)))
+        q = path([(.004 * s, 3.724), (.022 * s, 3.680), (.030 * s, 3.630), (.052 * s, 3.585)], 30)
+        L = lay(q[:, 0], q[:, 1], .018)
+        parts.append(sweep(L, r(30, .0090), r(30, .0090), 10, up=(0, -1, 0)))
+    k = lay(np.array([-.016, 0, .016]), np.array([3.728, 3.730, 3.728]), .026)
+    parts.append(sweep(path(k, 12), np.interp(np.linspace(0, 1, 12), [0, .5, 1], [.008, .019, .008]), np.interp(np.linspace(0, 1, 12), [0, .5, 1], [.008, .019, .008]), 12, up=(0, 0, 1)))
+    V, F, uv = merge(parts)
+    F, uv, _, _ = orient(V, F, uv)
+    return V, F, uv
+
+
 def build():
     out = {}
     jk, G = jacket()
@@ -488,6 +519,7 @@ def build():
     out["sleeve_L"], out["sleeve_R"] = part(sl), part(mirror(*sl))
     out["button"] = part(buttons(G))
     out["trousers"] = part(trousers())
+    out["cord"] = part(cord())
     ax = norm(LEG_B - LEG_A)
     nl = norm(A(0, 0, -1) * .66 + ax * .34)
     fl = fur_ring(LEG_B + ax * .005, nl, .262, .305, .098, .128, 30, 5, 1, .112)

@@ -323,7 +323,7 @@ def lid_lines(eyes=("base", "base")):
     for side, st in ((1, eyes[0]), (-1, eyes[1])):
         c = closed(EYES[st], 120)
         top = np.argmax(c[:, 0])
-        for idx, r0, r1, lift, dz in ((np.r_[0:top + 1], .0044, .0078, .0115, .0010), (np.r_[top:120, 0], .0032, .0022, .0150, .0000)):
+        for idx, r0, r1, lift, dz in ((np.r_[0:top + 1], .0044, .0078, .0115, .0010), (np.r_[top:120, 0], .0032, .0024, .0215, .0000)):
             q = c[idx]
             P = front(f, q[:, 0] * side, q[:, 1] + dz)
             P[:, 1] -= lift
@@ -339,7 +339,7 @@ def lid_lines(eyes=("base", "base")):
 def brows(state="base"):
     """two white curled brows with a dark under-line (the black edge of the sheet)."""
     f = head_field()
-    K = dict(base=[(.222, 4.338), (.180, 4.312), (.128, 4.281), (.086, 4.252), (.058, 4.243)],
+    K = dict(base=[(.226, 4.352), (.184, 4.326), (.134, 4.291), (.094, 4.262), (.066, 4.252)],
              focused=[(.226, 4.330), (.178, 4.300), (.124, 4.258), (.080, 4.222), (.052, 4.212)],
              raised=[(.224, 4.345), (.180, 4.362), (.122, 4.362), (.078, 4.338), (.052, 4.330)])[state]
     white, dark = [], []
@@ -347,16 +347,16 @@ def brows(state="base"):
         p = np.array(K, float)
         base = spline(p, 26)
         T = norm(base[-1] - base[-3])
-        curl = curl_points(base[-1], T, (-T[1], T[0]) if T[0] < 0 else (T[1], -T[0]), .024, 1.05, 26, .55)
+        curl = curl_points(base[-1], T, (-T[1], T[0]) if T[0] < 0 else (T[1], -T[0]), .031, 1.20, 30, .62)
         if curl[:, 1].mean() < base[-1][1]:
-            curl = curl_points(base[-1], T, (T[1], -T[0]) if T[0] < 0 else (-T[1], T[0]), .024, 1.05, 26, .55)
+            curl = curl_points(base[-1], T, (T[1], -T[0]) if T[0] < 0 else (-T[1], T[0]), .031, 1.20, 30, .62)
         c = np.r_[base, curl]
         s = np.linspace(0, 1, len(c))
-        w = np.interp(s, [0, .08, .30, .50, .72, .92, 1], [.002, .010, .0195, .0195, .0120, .0088, .005])
+        w = np.interp(s, [0, .08, .30, .50, .72, .92, 1], [.002, .013, .0235, .0240, .0150, .0100, .005])
         P = front(f, c[:, 0] * side, c[:, 1])
         P[:, 1] -= .012
         white.append(sweep(P, w, w * .62, 10, up=(0, -1, 0)))
-        cb = base[3:] - [0, .019]
+        cb = base[3:] - [0, .0235]
         s2 = np.linspace(0, 1, len(cb))
         P = front(f, cb[:, 0] * side, cb[:, 1])
         P[:, 1] -= .006
@@ -496,45 +496,14 @@ def ears():
 
 
 # ------------------------------------------------------------------ everything
-MOUTH_KEYS = dict(Mouth_Laugh="laugh", Mouth_Shout_O="o", Mouth_Snarl="snarl", Mouth_Smirk="smirk")
-EYE_KEYS = dict(Eyes_Wide=("wide", "wide"), Eyes_Closed_Happy=("closed", "closed"), Eyes_Focused=("focused", "focused"), Eyes_Wink_Squint_R=("base", "squint"))
-BROW_KEYS = dict(Brows_Focused="focused", Brows_Raised="raised")
-PRESETS = dict(
-    Grin={},
-    Laugh_Open=dict(Mouth_Laugh=1, Brows_Raised=.6, Eyes_Wink_Squint_R=0),
-    Aggressive=dict(Eyes_Focused=1, Brows_Focused=1),
-    Surprised=dict(Mouth_Shout_O=1, Eyes_Wide=1, Brows_Raised=1),
-    Laugh_EyesClosed=dict(Mouth_Laugh=1, Eyes_Closed_Happy=1, Brows_Raised=.7),
-    Happy_Grin_Closed=dict(Eyes_Closed_Happy=1, Brows_Raised=.5),
-    Mischief=dict(Mouth_Smirk=1, Eyes_Wink_Squint_R=1, Brows_Focused=.6),
-)
-
+# a single expression: the wide grin
 
 def build():
-    out = {}
     V, F, uv, dark = head_state()
-    head = part((V, F, uv), dark=dark)
-    for k, m in MOUTH_KEYS.items():
-        head["keys"][k] = head_state(m)[0]
-    for k, e in EYE_KEYS.items():
-        head["keys"][k] = head_state("grin", e)[0]
-    out["head"] = head
-
-    def keyed(fn, groups):
-        g = fn()
-        d = part(g)
-        for keys, mk in groups:
-            for k, v in keys.items():
-                d["keys"][k] = np.asarray(mk(v)[0], float)
-        return d
-    out["lipline"] = keyed(mouth_line, [(MOUTH_KEYS, mouth_line)])
-    out["lids"] = keyed(lid_lines, [(EYE_KEYS, lid_lines)])
-    for i, n in enumerate(("brow", "browline")):
-        out[n] = keyed(lambda: brows()[i], [(BROW_KEYS, lambda s: brows(s)[i])])
-    for i, n in enumerate(("teeth_upper", "teeth_lower")):
-        out[n] = keyed(lambda: teeth()[i], [(MOUTH_KEYS, lambda s: teeth(s)[i])])
-    out["tongue"] = keyed(tongue, [(MOUTH_KEYS, tongue)])
-    out["eyes"] = part(eyeballs())
+    out = dict(head=part((V, F, uv), dark=dark), lipline=part(mouth_line()), lids=part(lid_lines()), tongue=part(tongue()), eyes=part(eyeballs()))
+    for names, fn in ((("brow", "browline"), brows), (("teeth_upper", "teeth_lower"), teeth)):
+        for n, g in zip(names, fn()):
+            out[n] = part(g)
     g, local = ears()
     out["ears"] = part(g, local=np.r_[local, local])
     return out

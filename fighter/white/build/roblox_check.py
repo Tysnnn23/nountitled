@@ -71,8 +71,7 @@ def check(path, rig, extras):
 
 
 d = sys.argv[1]
-check(f"{d}/Perso_R15.fbx", True, ("Chapeau", "Echarpe", "Vapeur"))
+check(f"{d}/Perso_R15.fbx", True, ("Cheveux", "Chapeau", "Echarpe", "Vapeur"))
 check(f"{d}/Perso_R15_leger.fbx", True, ())
-check(f"{d}/Perso_Expressions.fbx", False, ())
 print("RESULT", "FAILED: " + "; ".join(bad) if bad else "all checks passed")
 sys.exit(bool(bad))

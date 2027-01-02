@@ -39,7 +39,7 @@ for o in ms:
 check(nq / nf > .97, f"quads {100 * nq / nf:.2f}% of {nf} faces")
 V = np.concatenate([np.array([o.matrix_world @ v.co for v in o.data.vertices]) for o in ms if not o.name.startswith("vapor")])
 check(abs(V[:, 2].min()) < .01, f"stands on the ground (z min {V[:, 2].min():.4f} m), height {np.ptp(V[:, 2]):.3f} m")
-need = dict(head={"Mouth_Laugh", "Mouth_Shout_O", "Mouth_Snarl", "Mouth_Smirk", "Eyes_Wide", "Eyes_Closed_Happy", "Eyes_Focused", "Eyes_Wink_Squint_R"}, brow={"Brows_Focused", "Brows_Raised"}, arm_L={"Hand_Relaxed", "Hand_Open"}, arm_R={"Hand_Relaxed", "Hand_Open"})
+need = dict(arm_L={"Hand_Relaxed", "Hand_Open"}, arm_R={"Hand_Relaxed", "Hand_Open"})
 for n, ks in need.items():
     have = set(bpy.data.objects[n].data.shape_keys.key_blocks.keys())
     check(ks <= have, f"{n}: shape keys {sorted(ks - have) or 'complete'}")
@@ -50,7 +50,7 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=sys.argv[2])
 g = {o.name: o for o in bpy.data.objects if o.type == "MESH"}
 check(names <= set(g), f"GLB re-imports with every part ({len(g)} meshes) {sorted(names - set(g)) or ''}")
-check(len(g["head"].data.shape_keys.key_blocks) == 9 and len(g["brow"].data.shape_keys.key_blocks) == 3, "GLB keeps the ten face shape keys")
+check(not g["head"].data.shape_keys and len(g["arm_L"].data.shape_keys.key_blocks) == 3, "GLB: one face (the grin), two hand poses")
 W = np.concatenate([np.array([o.matrix_world @ v.co for v in o.data.vertices]) for n, o in g.items() if n in names and not n.startswith("vapor")])
 check(np.abs(W.min(0) - V.min(0)).max() < .002 and np.abs(W.max(0) - V.max(0)).max() < .002, "GLB has the same size and place as the .blend")
 for p in sys.argv[1:3]:

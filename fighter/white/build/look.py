@@ -13,17 +13,17 @@ lin = lambda h: tuple(((int(h[i:i + 2], 16) / 255 + .055) / 1.055) ** 2.4 if int
 M = dict(
     skin_head=("head", "#d09d9c", "#8f5f70", .12, None), skin_ears=("ears", "#d09d9c", "#8f5f70", .0, None), skin_body=("body", "#d09d9c", "#8f5f70", .0, None),
     skin_arm_L=("arm_L", "#d09d9c", "#8f5f70", .0, None), skin_arm_R=("arm_R", "#d09d9c", "#8f5f70", .0, None), skin_leg_L=("leg_L", "#d09d9c", "#8f5f70", .0, None), skin_leg_R=("leg_R", "#d09d9c", "#8f5f70", .0, None),
-    hair=("hair", "#c9c5e6", "#a39ecb", -.10, None), vapor=("vapor", "#d3cff0", "#b0aadc", .10, None), jacket=("jacket", "#bcbdd6", "#8b8bb0", .0, None), sleeve=("sleeve", "#bcbdd6", "#8b8bb0", .0, None),
+    hair=("hair", "#d2cfec", "#b4b0da", -.02, None), vapor=("vapor", "#d3cff0", "#b0aadc", .10, None), jacket=("jacket", "#bcbdd6", "#8b8bb0", .0, None), sleeve=("sleeve", "#bcbdd6", "#8b8bb0", .0, None),
     trousers=("trousers", "#bcbdd6", "#8b8bb0", .0, None), fur=("fur", "#cbc4d6", "#9c95b4", .05, None), sash=("sash", "#8f7cb4", "#6b5c98", .08, (.955, "#b57fe0")), hat=("hat", "#c08a72", "#85565a", .0, None),
     band=("#c02a32", "#9a6a86", "#5c3a5c", .0, None), cork=("cork", "#bb8878", "#7c5560", .0, None), outsole=("#5b3b28", "#9a7a86", "#6a5068", .0, None), strap=("#5a3a2a", "#8f7080", "#5c4458", .0, (.97, "#8a6248")),
     button=("#edbf4a", "#b9805a", "#7a4c44", .0, (.93, "#fff2c0")), eye=("eye", "#c4bedc", "#a49cc4", .22, None), teeth=("#fbf8f2", "#c9c0d4", "#9a8fae", .14, None), tongue=("#d8606a", "#a86a86", "#6c4060", .05, (.94, "#f6b0b0")),
-    brow=("#fbf9fd", "#c3bfe0", "#8f8abb", .2, None), ink=("#1d0f14", None, None, 0, None))
+    cord=("#f7f2e8", "#c4bacf", "#9a8fae", .10, None), brow=("#fbf9fd", "#c3bfe0", "#8f8abb", .2, None), ink=("#1d0f14", None, None, 0, None))
 
 # object -> material, ink colour, ink width (sheet units)
-INK_D, INK_W, INK_H, INK_V = "#22131a", "#37304a", "#453e62", "#8d87b4"
+INK_D, INK_W, INK_H, INK_V = "#22131a", "#37304a", "#575079", "#8d87b4"
 OBJ = [("head", "skin_head", INK_D, .0085), ("ears", "skin_ears", INK_D, .0070), ("lipline", "ink", None, 0), ("lids", "ink", None, 0), ("browline", "ink", None, 0), ("brow", "brow", INK_D, .0055), ("teeth", "teeth", "#4a2a36", .0032), ("tongue", "tongue", INK_D, .004),
        ("eyes", "eye", None, 0), ("body", "skin_body", INK_D, .0085), ("arm_L", "skin_arm_L", INK_D, .0085), ("arm_R", "skin_arm_R", INK_D, .0085), ("leg_L", "skin_leg_L", INK_D, .0085), ("leg_R", "skin_leg_R", INK_D, .0085),
-       ("jacket", "jacket", INK_W, .0085), ("sleeve", "sleeve", INK_W, .0085), ("button", "button", INK_D, .0060), ("trousers", "trousers", INK_W, .0085), ("fur", "fur", "#5c556e", .0058), ("sash", "sash", "#190a26", .0085), ("hat", "hat", "#3a2014", .0085), ("band", "band", "#3a0c14", .0055),
+       ("jacket", "jacket", INK_W, .0085), ("sleeve", "sleeve", INK_W, .0085), ("button", "button", INK_D, .0060), ("cord", "cord", INK_D, .0050), ("trousers", "trousers", INK_W, .0085), ("fur", "fur", "#5c556e", .0058), ("sash", "sash", "#190a26", .0085), ("hat", "hat", "#3a2014", .0085), ("band", "band", "#3a0c14", .0055),
        ("sandal", "cork", "#2e1a10", .0075), ("outsole", "outsole", "#1c0f0a", .0075), ("strap", "strap", "#170c08", .0065), ("hair", "hair", INK_H, .0068), ("vapor", "vapor", INK_V, .0070)]
 SWITCH = {}
 
@@ -190,7 +190,10 @@ def ink_weight(n, d):
         v = np.zeros(len(V))
         v[np.array(d["F"]).ravel()] = np.asarray(d["uv"]).reshape(-1, 2)[:, 1]
         w *= .45 + .55 * np.clip((1 - v) / .35, 0, 1)
-    return np.clip(w, .16, 1)
+    w = np.clip(w, .16, 1)
+    if n == "head":                                                                   # the lids are drawn lines: no second contour around the eyes
+        w *= np.where(V[:, 1] < -.2, smooth(1.25, 1.6, np.hypot((np.abs(V[:, 0]) - .128) / .075, (V[:, 2] - 4.190) / .075)), 1)
+    return w
 
 
 def build(cache, tex, out):
@@ -289,9 +292,6 @@ def aim(laz, lel, yaw, tg, h, pitch=0):
 
 
 HEADS = ("head", "ears", "lip", "lids", "brow", "teeth", "tongue", "eyes")
-EXPR = dict(
-    grin={}, laugh=dict(Mouth_Laugh=1, Brows_Raised=.7), focus=dict(Mouth_Snarl=1, Eyes_Focused=1, Brows_Focused=1), surprise=dict(Mouth_Shout_O=1, Eyes_Wide=1, Brows_Raised=1),
-    laugh_closed=dict(Mouth_Laugh=1, Eyes_Closed_Happy=1, Brows_Raised=.6), smirk=dict(Mouth_Smirk=1, Eyes_Wink_Squint_R=1, Brows_Focused=.4))
 OPEN = dict(Hand_Relaxed=1)
 VAP = ("vapor",)
 # name: yaw, pitch, target, height, w, h, options(keys, hide, only, light)
@@ -301,9 +301,6 @@ SHOTS = dict(
     d_chest=(0, 0, (.02, 0, 3.22), .98, 1000, 1000, dict(hide=VAP)), d_button=(-16, 0, (-.30, 0, 3.32), .72, 1000, 1000, dict(hide=VAP)), d_fur=(-10, 0, (-.62, 0, 1.64), .86, 1000, 1000, {}), d_sash=(24, 4, (.30, -.1, 2.68), .98, 1000, 1000, dict(hide=VAP)),
     d_hat=(158, 12, (0, .5, 3.36), 1.30, 1000, 1000, dict(hide=VAP)), d_fist=(-28, 6, (-1.09, 0, 2.30), .62, 1000, 1000, dict(hide=VAP)), d_hand=(-34, 4, (-1.13, 0, 2.20), .76, 1000, 1000, dict(hide=VAP, keys=OPEN)),
     d_foot=(14, 26, (1.06, -.12, .20), .98, 1000, 1000, {}), d_vapor=(20, 2, (.95, .2, 3.98), 1.50, 1000, 1000, {}), d_curl=(62, 8, (.18, -.05, 4.44), .86, 1000, 1000, {}))
-for _k, _v in EXPR.items():
-    SHOTS["x_" + _k] = (0 if _k != "smirk" else -14, 0, (0, 0, 4.20), .98, 900, 900, dict(keys=_v, hide=VAP))
-
 
 def shoot(path, sh, scale=1.0, samples=None):
     yaw, pitch, tg, h, w, hh, o = sh

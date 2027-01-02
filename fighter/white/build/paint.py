@@ -194,9 +194,9 @@ def t_head(d, out):
     L([(.010, 4.182), (.014, 4.156), (.016, 4.132)], .0019, tip=(.7, .2), a=.85)
     L([(-.034, 3.918), (.000, 3.913), (.036, 3.919)], .0022, col=INK_SOFT)
     # scar under the left eye: one cut, two stitches
-    L([(.118, 4.108), (.158, 4.098), (.204, 4.103)], .0030, col=C8("#4a1d1c"), tip=(.12, .2))
-    for x, z, a in ((.146, 4.101, .35), (.172, 4.099, .05)):
-        L([(x - a * .010, z + .017), (x + a * .010, z - .015)], .0022, col=C8("#4a1d1c"), tip=(.2, .2))
+    L([(.112, 4.112), (.156, 4.101), (.208, 4.106)], .0036, col=C8("#4a1d1c"), tip=(.12, .2))
+    for x, z, a in ((.142, 4.104, .30), (.174, 4.102, .10)):
+        L([(x - a * .010, z + .020), (x + a * .010, z - .018)], .0030, col=C8("#4a1d1c"), tip=(.2, .2))
     c.shade(.30 * smooth(.022, .014, np.hypot(X * .75, Z - 4.100)) * fr * (Z < 4.108))
     dk = np.clip(c.extra[:, 0], 0, 1)
     c.mix(C8("#38101a"), smooth(.35, .65, dk))
@@ -498,7 +498,7 @@ def t_hat(d, out):
     c.save(out)
 
 
-def t_hair(d, out, base="#f7f5fb", ink="#5d5878", res=1024, pick=(0, 1, 3, 5, 6)):
+def t_hair(d, out, base="#fcfbfe", ink="#8f8ab0", res=1024, pick=(1, 3, 6)):
     """shared by all locks: u runs around the section (0..0.71 = visible top), v from root to tip."""
     R = int(res * RES)
     v, u = np.mgrid[:R, :R] / R
@@ -545,20 +545,13 @@ def t_eye(d, out):
         im[..., :3] += (C8(col) - im[..., :3]) * np.clip(m, 0, 1)[..., None]
     step = lambda d, w=1.5: np.clip(d / (px * w) + .5, 0, 1)
     put("#cdc8e2", step(y - (.033 - .06 * np.abs(x) ** 1.2)))
-    wob = .0006 * np.sin(5 * a + 1) + .0004 * np.sin(11 * a)
-    ro = .0262 + wob
-    put("#e2557a", step(ro - r))
-    put("#f59ab2", step(.0205 - r) * smooth(.004, -.012, y) * step(r - .0115))
-    fib = .5 + .5 * np.sin(a * 34 + 2 * np.sin(a * 7))
-    put("#a92a55", step(ro - r) * step(r - .0108) * smooth(.62, .9, fib) * smooth(.012, .021, r) * .85)
-    put("#8c1f47", step(ro - r) * smooth(.000, .010, y) * .55)                                # lid shadow on the iris
+    ro, rp = .0282, .0074                                                         # one flat iris, a darker ring, a small pupil
+    put("#ea6480", step(ro - r))
+    put("#cf3d62", step(.0168 - r))
+    put("#8f2146", step(ro - r) * step(y - (.0135 - 9 * x * x)) * .75)           # shadow of the lid
     put("#1a0a12", step(.0030 - np.abs(r - ro)))
-    put("#1a0a12", step(.0100 + wob - r))
-    put("#f59ab2", step(.0011 - np.abs(r - .0057)))
-    put("#1a0a12", step(.0038 - r))
-    put("#ffffff", step(.0052 - np.hypot(x + .0108, (y - .0108) * .9)))
-    put("#ffffff", step(.0022 - np.hypot(x - .0105, y + .0112)))
-    im[..., 3] -= .0
+    put("#1a0a12", step(rp - r))
+    put("#ffffff", step(.0050 - np.hypot(x + .0125, (y - .0105) * .9)))
     Image.fromarray((np.clip(im[::-1], 0, 1) * 255 + .5).astype(np.uint8), "RGBA").save(out)
 
 

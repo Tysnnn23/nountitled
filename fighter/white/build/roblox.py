@@ -1,5 +1,5 @@
 """Roblox version: light meshes, R15 skeleton, one baked cel texture per part.
-  python roblox.py mesh <cache> <work>            decimate, cull what is never seen, weights, neutral pose
+  python roblox.py mesh <cache> <work> [film]     (film: three times the detail) decimate, cull what is never seen, weights, neutral pose
   python roblox.py bake <work> [group ...]        unwrap + texture of each part
   python roblox.py fbx  <work> <out dir>          FBX files
 Units: sheet units while building, studs in the files (x STUD)."""
@@ -26,15 +26,14 @@ IX = {b: i for i, b in enumerate(BONES)}
 PELVIS, WAIST, NECK = A(0, -.02, 2.46), A(0, .01, 2.80), A(0, -.03, 3.90)
 
 # triangles kept per object (ink shells are added on top)
-TRIS = dict(head=2400, lipline=420, lids=620, brow=420, browline=160, teeth_upper=420, teeth_lower=420, tongue=160, eyes=360, ears=560, body=1100, arm_L=1150, arm_R=1150, leg_L=1000, leg_R=1000, jacket=2000, sleeve_L=560, sleeve_R=560,
-            button=220, trousers=1900, fur_leg_L=900, fur_leg_R=900, fur_arm_L=560, fur_arm_R=560, sash=1400, hat=1100, band=180, sandal_L=150, sandal_R=150, outsole_L=110, outsole_R=110, strap_L=260, strap_R=260,
-            hair_fringe=1300, hair_crown=3450, hair_back=1200, hair_scalp=200, vapor=300)
+TRIS = dict(head=3600, lipline=520, lids=760, brow=620, browline=200, teeth_upper=520, teeth_lower=520, cord=420, tongue=160, eyes=480, ears=900, body=1100, arm_L=1150, arm_R=1150, leg_L=1000, leg_R=1000, jacket=2000, sleeve_L=560, sleeve_R=560,
+            button=220, trousers=1900, fur_leg_L=900, fur_leg_R=900, fur_arm_L=560, fur_arm_R=560, sash=1400, hat=1500, band=180, sandal_L=150, sandal_R=150, outsole_L=110, outsole_R=110, strap_L=260, strap_R=260,
+            hair_fringe=2700, hair_crown=7600, hair_back=2000, hair_scalp=260, vapor=460)
 NO_INK = ("lipline", "lids", "browline", "eyes", "tongue", "teeth", "button", "hair_scalp", "outsole")
 INK_W = .0150
-INK_RATIO = dict(hair=.80, vapor=.60, head=.60, fur=.35)
-GROUP_RES = dict(Head=2048, UpperTorso=1024, LowerTorso=1024, Chapeau=1024, Echarpe=512, Vapeur=512, UpperLeg=512, LowerLeg=512, Foot=512, UpperArm=512, LowerArm=512, Hand=512)
+INK_RATIO = dict(hair=.52, vapor=.60, head=.60, fur=.35)
+GROUP_RES = dict(Head=2048, Cheveux=2048, UpperTorso=1024, LowerTorso=1024, Chapeau=1024, Echarpe=512, Vapeur=512, UpperLeg=512, LowerLeg=512, Foot=512, UpperArm=512, LowerArm=512, Hand=512)
 DENS = dict(head=2.3, eye=3.2, ears=1.3, hair=.62, vapor=.6, fur=.7, hat=.9, body=1.3)
-EXPR = dict(Rire=look.EXPR["laugh"], Rage=look.EXPR["focus"], Surprise=look.EXPR["surprise"], RireYeuxFermes=look.EXPR["laugh_closed"], Malice=look.EXPR["smirk"])
 FACE = ("head", "ears", "lip", "lids", "brow", "teeth", "tongue", "eyes")
 
 
@@ -235,16 +234,11 @@ def grow(F, ok, nv, rings):
     return ok
 
 
-def parts_of(P, expr=None, only=None):
-    """raw sculpt parts, with an expression applied."""
+def parts_of(P):
+    """raw sculpt parts."""
     out = {}
     for n, d in P.items():
-        if only and not n.startswith(only):
-            continue
         V = d["V"].copy()
-        for k, w in (expr or {}).items():
-            if k in d["keys"]:
-                V = V + (d["keys"][k] - d["V"]) * w
         F, uv = d["F"], np.asarray(d["uv"]).reshape(-1, d["F"].shape[1], 2)
         if n == "head":
             c = V[F].mean(1)                                                         # skull under the hair, neck stump inside the collar
@@ -342,6 +336,8 @@ def assemble(L, separate=True):
             own = W.argmax(1)
             if n in ("hat", "band") and separate:
                 grp = np.full(len(own), "Chapeau", object)
+            elif n.startswith("hair") and separate:
+                grp = np.full(len(own), "Cheveux", object)
             elif n.startswith("vapor"):
                 if not separate:
                     continue
@@ -367,17 +363,19 @@ def stage_mesh(cache, work, what):
     P = {}
     for g in ("head", "body", "cloth", "hair"):
         P.update(pickle.load(open(f"{cache}/{g}.pkl", "rb")))
+    global LITE
     if what == "base":
         L = light(parts_of(P))
         pickle.dump(L, open(f"{work}/light.pkl", "wb"))
         G = assemble(L, True)
     elif what == "lite":
-        global LITE
         LITE = .52
         G = {"Lite_" + k: v for k, v in assemble(light({k: v for k, v in parts_of(P).items() if not k.startswith("vapor")}), False).items()}
-    else:
-        # other faces: the same head and hair, another expression
-        G = {"Head_" + what: assemble(light(parts_of(P, EXPR[what], FACE + ("hair",))), True)["Head"]}
+    else:                                                                           # film: same rig, three times the detail
+        LITE = 3
+        L = light(parts_of(P), False)
+        pickle.dump(L, open(f"{work}/light.pkl", "wb"))
+        G = assemble(L, True)
     for k, g in G.items():
         pickle.dump(g, open(f"{work}/g_{k}.pkl", "wb"))
         print(f"{k:22s} {len(g['F']):6d} tris ({(g['ink'] != '').sum()} ink)  {len(g['V'])} v", flush=True)
@@ -619,7 +617,7 @@ def character(work, strict=False):
         k = "Lite_" + b if strict else b
         mesh_object(b + "_Geo", load(work, k), f"{work}/{k}.png", arm)
     if not strict:
-        for x in ("Chapeau", "Echarpe", "Vapeur"):
+        for x in ("Cheveux", "Chapeau", "Echarpe", "Vapeur"):
             mesh_object(x, load(work, x), f"{work}/{x}.png", arm)
     return arm
 
@@ -630,7 +628,7 @@ def installer(work, out):
     box = lambda n: (lambda V: (V.min(0), V.max(0)))((load(work, n)["V"] - PELVIS) * STUD)
     mid = lambda n: sum(box(n)) / 2
     v3 = lambda p: "Vector3.new({:.3f}, {:.3f}, {:.3f})".format(*(rb(p) + 0.0))
-    rel = {n: mid(n) - mid(h) for n, h in [("Chapeau", "UpperTorso"), ("Echarpe", "LowerTorso"), ("Vapeur", "UpperTorso")] + [("Head_" + e, "Head") for e in EXPR]}
+    rel = {n: mid(n) - mid(h) for n, h in [("Cheveux", "Head"), ("Chapeau", "UpperTorso"), ("Echarpe", "LowerTorso"), ("Vapeur", "UpperTorso")]}
     at = lambda p: (A(*p) - PELVIS) * STUD
     hand = lambda s: POSE[s + "Hand"][2] + A(0, -.02, -.20)
     T = [("Head", "FaceCenterAttachment", at((0, -.10, 4.19))), ("Head", "FaceFrontAttachment", at((0, -.44, 4.17))), ("Head", "HatAttachment", at((0, -.05, 4.80))), ("Head", "HairAttachment", at((0, -.05, 4.72))),
@@ -665,7 +663,7 @@ if __name__ == "__main__":
         if len(sys.argv) > 4:
             stage_mesh(cache, work, sys.argv[4])
         else:
-            sys.exit(pool([["mesh", cache, work, w] for w in ["base", "lite"] + list(EXPR)]))
+            sys.exit(pool([["mesh", cache, work, w] for w in ["base", "lite"]]))
     elif cmd == "bake":
         work, tex = sys.argv[2:4]
         names = sys.argv[4:] or sorted((f[2:-4] for f in os.listdir(work) if f.startswith("g_")), key=lambda n: -os.path.getsize(f"{work}/g_{n}.pkl"))
@@ -683,10 +681,4 @@ if __name__ == "__main__":
             if not strict:
                 bpy.ops.file.pack_all()
                 bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(f"{out}/{name}.blend"), compress=True)
-        if not os.path.exists(f"{work}/b_Head_Rire.pkl"):
-            sys.exit()
-        new_scene()
-        for x in EXPR:
-            mesh_object("Head_" + x, load(work, "Head_" + x), f"{work}/Head_{x}.png", None)
-        fbx(f"{out}/Perso_Expressions.fbx", rig=False)
         installer(work, out)
