@@ -5,10 +5,10 @@
 | Dossier | Contenu |
 | --- | --- |
 | `roblox/` | Le skin à importer (`Gear5_R6.fbx`), l'installeur et le mode d'emploi |
-| `film/` | La transformation : un R6 gris devient Gear 5 (film terminé et scène three.js) |
+| `film/` | La transformation : 33 s avec le son (film terminé et scène three.js) |
 | `build/` | Scripts Python qui génèrent la géométrie, les textures et les FBX |
 
-Le perso de la planche est le nouveau modèle. `roblox/Gear5_R6.fbx` et `film/transformation.mp4` datent encore de l'ancien : ils seront refaits avec celui-ci.
+Le perso de la planche est le nouveau modèle. C'est lui qui joue dans `film/transformation.mp4`. `roblox/Gear5_R6.fbx` date encore de l'ancien et sera refait avec celui-ci.
 
 Reconstruire le perso et sa planche (`T` = un dossier vide, `M` = le dossier `node_modules/three`) :
 
