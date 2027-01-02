@@ -104,3 +104,46 @@ fx:Strike(index: number, age: number)         -- white streaks that follow the f
 fx:Impact(at: Vector3, index: number)         -- burst on the enemy
 ```
 Files of this round: BODY = `Poses.luau, Rig.luau, Timeline.luau, tests/rig.spec.luau, tests/client_curves.luau, tools/preview/*`; STRIKES = `Strikes.luau, tests/strikes.luau`; SERVER = `ServerScriptService/Transformation/*`, `tests/server*.luau`; CLIENT = `Controller, View, Input, Hud, Motion, CameraRig, init.client`, `tests/client_{input,life,mock}.luau`; AUDIO = `Sounds.luau, tools/cut_audio.py, assets/audio/*, Config.Sound`; EFFECTS = `Fx.luau, FxKit/*, tests/fx*.luau`, `tools/preview_fx/*`. In `Config.luau` everybody edits only his own section, with small replacements (the file is shared: read it again just before).
+
+
+# Round 3: Kong Gun
+The developer has approved rounds 1 and 2 and asks for the first special attack. What he asked: section 5 of the specification (`/tmp/claude-0/s/791550625914/scratchpad/game/spec.md`, lines "5. KONG GUN"), section 10, and "for now just put it as a tool in the inventory bar". Only this attack is built now; the structure (one table `Config.Attacks`, one id) must welcome the next ones, but nothing of them is written, shown or announced.
+
+What he corrected until now, and that must not come back: an arm that is badly placed or reads like a tube; movements hidden behind the smoke; exaggerated jumps; sounds badly chosen, voices; anything that does not look like his video. **His video is the model: copy its poses, its order, its effects, its sound.** The model of the fighter is approved and is not touched.
+The pictures carry titles and subtitles: never copy a word of them anywhere. The only name of the attack is "Kong Gun" (id `KongGun`).
+
+## The reference, V2 (737 s, 60 fps, path above)
+Sheets, numbers = hundredths of a second in the video: `/tmp/claude-0/s/791550625914/scratchpad/work/kg/a1.jpg` (288.2-300 s), `a2.jpg` (300.2-312 s), `g.jpg` (the same blow in gameplay, seen from behind, 285.9-287.9 s), `sound.png` (sound 285.5-312 s). `sheet.sh start duration fps columns width out.jpg` in the same folder makes others: make yours, larger, of the moments that concern you.
+1. **The arm sinks into itself** (288.5-295.1): forearm raised, fist closed; the forearm is pushed down into the upper arm, thick folds pile up at the wrist like an accordion (black, with a crimson edge), until the fist sits flush on an arm that has become a ball. Teeth clenched, a glare. Sound: **a steel ratchet that speeds up**, over a low tone. In gameplay (286.27-286.66): orange, gold and black burst around him, then the swollen arm held high behind the head, body turned away, knees drawn up.
+2. **He springs** (295.2-295.9): toes on the ground, legs wide, knees bent; he is gone: a ring of dust, lines going up, then a white burst. Sound: a spring let go, tone falling from 1000 to 100 Hz at 295.21, then the roar of a jet, 295.7-298.3.
+3. **He flies low along the ground toward the enemy** (296.0-303.6): body lying, head first, a large white star bursting behind him, smoke streaming back; one arm forward and low, the other, the loaded one, drawn back behind the shoulder: a black ball with concentric crimson rings where the fist is.
+4. **The arm shoots out** (307.8-308.2): the ball is brought beside the target, then the whole arm jumps to its full length in two frames, perfectly straight, longer than normal, the giant fist at the end; white spikes at the contact; the trunk has turned with it (the back is seen), legs trailing. From 309.7: white spikes around the head of the target, then he is thrown far away in a tunnel of blue and white rays.
+5. **Follow-through** (308.2-308.7): the blow goes on past the target, low, the trunk turned right round; the other arm flies up behind; smoke draws a loop around him; he comes down and is back in his stance. In gameplay a white star with many points and a ring stand around him at the blow (286.79-287.0).
+Sound of the blow: 308.2, 309.12, and the big one at **310.05**, with a long tail. Voices: 299.0-301.2, 302.7-305.5, 307.1-308.4: never use them.
+
+Times of our version: `Config.Attacks.KongGun` (Launch 0.5, At 0.72, Length 1.25): 0-0.5 the arm sinks and he turns; 0.5 he springs; 0.5-0.72 low flight; 0.72 the arm shoots out (full length at most 0.03 s later, held about 0.12 s); until 1.25 follow-through and return. It must read from behind, which is how the player sees it, at small size.
+
+## Interfaces
+```lua
+-- Attacks/KongGun.luau, in ReplicatedStorage/Transformation (BODY): pure, no state, like Strikes.luau
+KongGun.apply(age: number, pose: Poses.Pose): boolean     -- lays the attack over the pose; true once it is over (Length + Settle)
+-- Poses.luau (BODY): new parameters RReach, LReach = (upper arm, forearm, 0), length compared with the built one: 1 = as built, 0.25 = sunk into the arm, 2 = stretched
+-- Rig.luau (BODY)
+rig:Attack(id: string, age: number)           -- starts it, already `age` seconds old; replaces a hit or an attack without a jump
+rig:StopAttack()                              -- it was interrupted: melts away
+-- rig:Point("RightFist"), "RightElbow", "RightShoulder" follow the arm whatever its length
+-- Server (SERVER)
+AttackService.request(player, id: unknown): boolean       -- remote Request receives ("Attack", id); the client gives nothing else. Writes AttackName then AttackStart on the character and Ready_<id> on the player
+AttackService.isBusy(player): boolean                     -- no basic attack meanwhile; starting an attack ends the running series of basic hits once its blow has landed (a hit can be continued by Kong Gun), never erases a blow already due
+Remotes.AttackImpact  server -> clients near: (attackerUserId: number, id: string, at: Vector3, way: Vector3, target: Model?, isHit: boolean)   -- way: unit, where the blow goes. One per enemy really hurt; when nobody is hit but a wall stands in the box, one with target nil, isHit false and `at` on the wall. target also arrives as nil when his body is not loaded on that client: isHit tells the two apart
+-- The server puts a copy of each tool of ReplicatedStorage.Transformation.Tools in the Backpack when the 9 seconds are over, in Order, and takes them back when the transformation ends, whatever the reason
+-- Client (CLIENT)
+Input.attack(id: string): boolean             -- tool chosen in the bar (starts at once, then the tool is put away, so that the left click stays the basic attack), touch button, gamepad (Config.Keys.GamepadAttack); the local player sees his attack at once, the attributes of the server show it to the others and correct him
+-- src/ReplicatedStorage/Transformation/Tools/Kong Gun.tool/   same format as src/StarterPack/Transformation.tool
+-- Sounds.luau (AUDIO)
+Sounds.attack(root: BasePart, id: string, age: number): Playing?    -- ratchet, spring, flight and swing in one clip whose time 0 is the start of the attack; fades at once with Sounds.Fade/Destroy when it is interrupted
+Sounds.attackImpact(at: Vector3, id: string, isHit: boolean)
+-- Fx.luau (EFFECTS)
+fx:Attack(id: string, age: number) ; fx:StopAttack() ; fx:AttackImpact(id: string, at: Vector3, way: Vector3, isHit: boolean)
+```
+Files: BODY = `Attacks/KongGun.luau, Poses.luau, Rig.luau, Strikes.luau` only if the new parameters ask for it, `tests/kong_gun.luau, tests/rig.spec.luau, tests/client_curves.luau, tools/preview/*`. SERVER = `ServerScriptService/Transformation/*, tests/server*.luau, tools/build_place.py, tools/verify_place.*, tools/sourcemap.py` (a `.tool` folder inside ReplicatedStorage). CLIENT = `Controller, View, Input, Hud, Series, Lunge, CameraRig, Motion, init.client, StarterPack, ReplicatedStorage/Transformation/Tools, tests/client_{input,life,mock}.luau`. AUDIO = `Sounds.luau, tools/cut_audio.py, assets/audio/*, Config.Sound, tests/sounds.luau`. EFFECTS = `Fx.luau, FxKit/*, assets/transformation_fx.fbx, assets/build/*, assets/textures/*, Config.Effects, tests/fx*.luau, tools/preview_fx/*`. In `Config.luau` only your own section and the keys you need in `Config.Attacks.KongGun`, with small replacements (read it again just before). Everything that worked before still works: the old tests must pass.

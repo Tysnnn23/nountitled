@@ -3,14 +3,16 @@
     python3 tools/cut_audio.py transformation_clip.mp4 gameplay_clip.mp4 [picture.png]
 Every sound is a cut of the clips (levels, fades, filters, small changes of pitch); nothing is synthesised. The passages with a
 voice are in KEEP_OUT: a cut that touches one stops the script. It then decodes what it wrote and measures it: place of every
-part, peaks, joins, voices. Times of the scene are those of Timeline.luau and of the keys in Poses.luau.
+part, peaks, joins, voices. Times of the scene are those of Timeline.luau and of the keys in Poses.luau, those of the special attacks are
+in Config.Attacks. New sounds go at the end: what was uploaded once keeps its place, to the sample.
 Needs ffmpeg, numpy, scipy (Pillow for the picture)."""
 import os, re, subprocess, sys
 import numpy as np, scipy.signal as sg
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT, SR, PEAK = os.path.join(ROOT, "assets/audio"), 44100, 10 ** (-1.2 / 20)
-KEEP_OUT = {1: [(16.86, 19.0), (54.5, 58.95), (66.1, 68.6)], 2: [(284.60, 284.76), (285.33, 285.50), (286.43, 287.2), (317.4, 317.6), (318.22, 318.34), (318.79, 319.8), (443.1, 443.3), (443.85, 444.05), (325.7, 327.6)]}
+ROOM = 0.6  # dB more under the peak for the sounds whose peaks are held down: the encoder lifts many of them
+KEEP_OUT = {1: [(16.86, 19.0), (54.5, 58.95), (66.1, 68.6)], 2: [(284.60, 284.76), (285.33, 285.50), (286.43, 287.2), (317.4, 317.6), (318.22, 318.34), (318.79, 319.8), (443.1, 443.3), (443.85, 444.05), (325.7, 327.6), (298.88, 301.35), (302.6, 305.55), (307.05, 308.6)]}
 RINGS = {1: [72.31, 70.81, 69.44], 2: [271.055, 223.8419, 224.6319, 283.81, 287.94, 316.395, 333.2807, 334.0507, 337.3307, 394.0182, 400.9082, 401.6882, 413.2757, 418.6957, 442.3096, 450.6896, 510.6017, 511.3817, 518.8717, 530.6559, 535.5559]}
 
 
@@ -50,6 +52,17 @@ def faded(x, a, b):  # equal power
     return x
 
 
+def onset(x, t, reach=0.03, band=800):  # the exact start of a sharp sound near t
+    x = high(x[at(t - 0.2):at(t + 0.2)], band).mean(1)
+    e = 10 * np.log10(np.convolve(x ** 2, np.ones(132) / 132, "same") + 1e-10)
+    i, j, w = at(0.2 - reach), at(0.2 + reach), at(0.02)
+    before, after = (np.array([e[k + a:k + b].mean() for k in range(i, j)]) for a, b in ((-w, 0), (0, w)))
+    k = i + int(np.argmax(after - before))  # the steepest step, then the instant it leaves the ground
+    ground, top = e[k - w:k - w // 4].mean(), e[k:k + w].max()
+    a = k - w // 2
+    return t - 0.2 + (a + int(np.argmax(e[a:k + w] > ground + 0.3 * (top - ground)))) / SR
+
+
 class Clip:
     def __init__(self, number, path):
         self.number, self.x, self.used = number, pcm(path), []
@@ -63,15 +76,8 @@ class Clip:
         self.use(a, b)
         return self.x[at(a):at(b)].copy()
 
-    def attack(self, t, reach=0.03, band=800):  # the exact start of a sharp sound near t
-        x = high(self.x[at(t - 0.2):at(t + 0.2)], band).mean(1)
-        e = 10 * np.log10(np.convolve(x ** 2, np.ones(132) / 132, "same") + 1e-10)
-        i, j, w = at(0.2 - reach), at(0.2 + reach), at(0.02)
-        before, after = (np.array([e[k + a:k + b].mean() for k in range(i, j)]) for a, b in ((-w, 0), (0, w)))
-        k = i + int(np.argmax(after - before))  # the steepest step, then the instant it leaves the ground
-        ground, top = e[k - w:k - w // 4].mean(), e[k:k + w].max()
-        a = k - w // 2
-        return t - 0.2 + (a + int(np.argmax(e[a:k + w] > ground + 0.3 * (top - ground)))) / SR
+    def attack(self, t, reach=0.03, band=800):
+        return onset(self.x, t, reach, band)
 
     def same(self, times, before=0.05, after=1.05):
         """The same sound heard several times, aligned to the sample on the first one and brought to its level."""
@@ -92,6 +98,15 @@ class Clip:
             assert fit > 0.85, f"clip {self.number}: the sound at {t} s is not the same ({fit:.2f})"
             out.append(y[s:s + at(before + after)] * ((model ** 2).sum() / (q * model).sum()))
         return out
+
+
+def pressed(x, db, over=0.03):
+    """The highest peaks held down by `db`, the rest as it is: louder for the same peak. The level moves slowly, nothing is bent."""
+    n = at(over) | 1
+    peaks = np.abs(sg.resample_poly(x, 4, 1, axis=0)).max(1).reshape(len(x), 4).max(1)
+    need = np.minimum(1, gain(-db) * peaks.max() / np.maximum(peaks, 1e-9))
+    lowest = np.lib.stride_tricks.sliding_window_view(np.pad(need, n // 2, mode="edge"), n).min(1)
+    return x * np.convolve(np.pad(lowest, n // 2, mode="edge"), np.hanning(n + 2)[1:-1] / np.hanning(n + 2).sum(), "valid")[:, None]
 
 
 class Mix:
@@ -246,6 +261,75 @@ def one_shots(v1, v2, steel):
     return out
 
 
+# ---------------------------------------------------------------- Kong Gun
+ACCENTS, LAUNCH, THROW = (0.10, 0.24, 0.36, 0.45), 0.5, 0.72  # Config.Attacks.KongGun: the arm sinks by steps, he springs, the arm shoots out
+
+
+def kong_gun(v2):
+    """Time 0 of KongGun = the start of the attack; of KongBlow and KongWall = the contact. Nearly all of it is the same scene of clip 2."""
+    out = {}
+
+    def new(name, seconds):
+        m = out[name] = Mix(seconds)
+
+        def put(part, a, b, start, db, fade_in, fade_out, treat=None, shape=None, lead=0.0):
+            x = v2.cut(a, b)
+            x = faded(treat(x) if treat else x, fade_in, fade_out) * gain(db)
+            m.add(part, x * curve(len(x), *shape) if shape else x, start, lead)
+        return put
+
+    put = new("KongGun", 1.6)
+    # 0 to 0.5 s: the steel ratchet. Single clicks of the clip at their own pitch, closer and closer; every second one is an accent
+    strong, weak = (289.2207, 288.5982, 289.0048, 289.3075), (289.5541, 289.3893, 290.4855, 290.5813, 290.2943)
+    between = [0.015] + [(a + b) / 2 + 0.004 for a, b in zip(ACCENTS, ACCENTS[1:])] + [0.480]
+    for i, when in enumerate(between):
+        tick = v2.attack(weak[i], 0.006, 1500)
+        put(f"tick {i + 1}", tick - 0.001, tick + 0.045, when, (5, 6, 7, 8, 5)[i], 0.0008, 0.02, treat=lambda x: high(x, 700), lead=0.001)
+    for i, when in enumerate(ACCENTS):
+        tick = v2.attack(strong[i], 0.006, 1500)
+        put(f"click {i + 1}", tick - 0.001, tick + 0.07, when, (11, 11.5, 12, 13)[i], 0.0008, 0.035, treat=lambda x: high(x, 300) + sos(x, 2, [400, 1400], "bp"), lead=0.001)
+    # under it the tone of the clip, where it climbs by itself, and a dull pressure that swells
+    put("tone", 294.11, 294.61, 0, 13, 0.06, 0.012, treat=lambda x: low(high(x, 50), 520), shape=[(0, -7), (0.25, -3), (0.485, 2), (0.5, -8)])
+    put("pressure", 297.0, 297.5, 0, 4, 0.1, 0.01, treat=lambda x: low(x, 170), shape=[(0, -18), (0.3, -8), (0.485, 0), (0.5, -12)])
+    # 0.5 s: the spring is let go, its tone falls; his feet push the ground away
+    spring = v2.attack(295.285)
+    put("spring", spring - 0.0005, spring + 0.43, LAUNCH, 6, 0.0005, 0.2, treat=lambda x: x + 2 * high(low(x, 1500), 220), shape=[(0, 3), (0.03, 1), (0.14, -2), (0.19, -5), (0.205, -14), (0.43, -20)], lead=0.0005)
+    kick = v2.attack(278.337)
+    put("push", kick, kick + 0.3, LAUNCH, 7, 0.0008, 0.15, treat=lambda x: low(x, 1800), shape=[(0, 0), (0.08, -3), (0.19, -10), (0.205, -18), (0.3, -24)])
+    # then the jet: it catches, and climbs until the blow
+    put("catch", 295.70, 295.90, LAUNCH + 0.085, 3, 0.07, 0.07, treat=lambda x: high(x, 900), lead=0.08)
+    climb = lambda x: low(x, 900) * curve(len(x), (0, -7), (0.17, 0)) + high(x, 900) * curve(len(x), (0, -15), (0.17, 10))
+    put("jet", 296.42, 296.98, LAUNCH + 0.02, 7, 0.05, 0.25, treat=climb, shape=[(0, -3), (0.17, 2), (0.185, -15), (0.56, -20)])
+    # 0.72 s: the arm shoots out
+    crack = v2.attack(309.1247, 0.01, 6000)
+    put("crack", crack - 0.0005, crack + 0.16, THROW, 17, 0.0005, 0.12, treat=lambda x: high(x, 3500), shape=[(0, 3), (0.02, 0), (0.16, -10)], lead=0.0005)
+    put("throw", crack, crack + 0.86, THROW, 9, 0.002, 0.5, treat=lambda x: high(x, 45), shape=[(0, 4), (0.12, 2), (0.25, -4), (0.5, -12), (0.86, -24)])
+    put("gust", 444.60, 445.1, THROW, 17, 0.006, 0.3, treat=lambda x: sos(x, 3, [140, 3500], "bp"), shape=[(0, 3), (0.1, 0), (0.5, -18)])
+    out["KongGun"].x = pressed(out["KongGun"].x, 2)
+
+    # the blow: the crack, a fist into a body, the explosion of the clip, its long thunder while the other one flies away
+    put = new("KongBlow", 1.9)
+    put("blow crack", crack, crack + 0.12, 0, 15, 0.0005, 0.1, treat=lambda x: high(x, 3000), shape=[(0, 4), (0.02, 0), (0.12, -10)])
+    hit = v2.attack(19.004)
+    put("blow fist", hit, hit + 0.47, 0, 9, 0.0008, 0.2, treat=lambda x: speed(x, 0.72), shape=[(0, 2), (0.1, 0), (0.6, -16)])
+    boom = v2.attack(310.035)
+    put("blow boom", boom, boom + 0.5, 0, 10, 0.0008, 0.2, treat=lambda x: x + 0.6 * high(x, 250), shape=[(0, 4), (0.06, 3), (0.14, 0), (0.25, -3), (0.5, -5)])
+    deep = v2.attack(201.69)
+    put("blow weight", deep, deep + 0.9, 0, 9, 0.002, 0.6, treat=lambda x: low(x, 150), shape=[(0, 3), (0.2, 0), (0.9, -14)])
+    put("blow thunder", 312.95, 314.53, 0.3, 8, 0.25, 0.9, treat=lambda x: low(x, 5000, 2), shape=[(0, -1), (0.3, -2), (1.0, -9), (1.58, -18)])
+    out["KongBlow"].x = pressed(out["KongBlow"].x, 6.5)
+
+    # nobody was hit: the same fist on a wall, duller; the clip has it when the other one goes through the houses
+    put = new("KongWall", 1.4)
+    wall = v2.attack(312.80)
+    put("wall hit", wall, wall + 1.1, 0, 8, 0.0008, 0.7, treat=lambda x: low(x, 2000, 2), shape=[(0, 4), (0.1, 1), (0.4, -5), (1.1, -18)])
+    put("wall fist", hit, hit + 0.47, 0, 4, 0.0008, 0.2, treat=lambda x: low(speed(x, 0.66), 1200, 2), shape=[(0, 2), (0.1, 0), (0.6, -14)])
+    put("wall weight", deep, deep + 0.9, 0, 5, 0.002, 0.6, treat=lambda x: low(x, 130), shape=[(0, 3), (0.2, 0), (0.9, -14)])
+    put("wall stones", 313.92, 315.17, 0.02, 3, 0.2, 0.8, treat=lambda x: low(high(x, 250), 4000, 2), shape=[(0, 0), (0.4, -3), (0.8, -11), (1.25, -20)])
+    out["KongWall"].x = pressed(out["KongWall"].x, 3)
+    return out
+
+
 # ---------------------------------------------------------------- the file
 def layout(mixes):  # name -> start and stop, on tenths of a second, with silence between two
     out, t = {}, 0.0
@@ -255,9 +339,9 @@ def layout(mixes):  # name -> start and stop, on tenths of a second, with silenc
     return out
 
 
-def write(x, path):
+def write(x, path, tries=4):
     """Vorbis; the encoder moves the peaks a little: measured on what was written."""
-    for _ in range(4):
+    for _ in range(tries):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-", "-c:a", "libvorbis", "-q:a", "8", "-map_metadata", "-1", "-fflags", "+bitexact", path], input=x.astype("<f4").tobytes(), check=True)
         made = pcm(path)
         peak = true_peak(made)
@@ -317,21 +401,39 @@ def voices(made, clips):
             return likeness, number, when, place, k, chance, len(found)
 
 
+def harmonic(x, a, b):
+    """How much a voice x is between a and b: 1 = one clear voice, about 0.2 = noise. For each 50 ms, the best pitch from 150 to 700 Hz
+    that explains what is heard from 250 to 4000 Hz, whatever its colour; silence is left out. Returns the middle and the highest value."""
+    fs, n = SR / 4, 551
+    y = sg.resample_poly(sg.sosfilt(sg.butter(4, [250, 4000], "bp", fs=SR, output="sos"), x[at(a):at(b)].mean(1)), 1, 4)
+    w, out = np.hanning(n), []
+    own = sg.correlate(w, w)[n - 1:] / (w ** 2).sum()
+    f = np.fft.rfftfreq(4 * n, 1 / fs)
+    for i in range(0, len(y) - n, n // 4):
+        q = y[i:i + n]
+        if level(q) < level(y) - 30:
+            continue
+        p = np.abs(np.fft.rfft((q - q.mean()) * w, 4 * n)) ** 2
+        r = np.fft.irfft(p / (np.convolve(p, np.ones(181) / 181, "same") + 1e-14) * ((f > 250) & (f < 4000)))[:n]
+        out.append((r / r[0] / np.maximum(own, 0.05))[int(fs / 700):int(fs / 150)].max())
+    return np.median(out), np.max(out)
+
+
 def main():
     v1, v2 = Clip(1, sys.argv[1]), Clip(2, sys.argv[2])
     steel = rings(v1, v2)
-    mixes = {"Scene": scene(v1, v2, steel), **one_shots(v1, v2, steel)}
+    mixes = {"Scene": scene(v1, v2, steel), **one_shots(v1, v2, steel), **kong_gun(v2)}
     table = layout(mixes)
     whole = np.zeros((at(table[list(table)[-1]][1] + 0.2), 2))
     os.makedirs(os.path.join(OUT, "parts"), exist_ok=True)
     marks = []
     for name, m in mixes.items():
-        scale = PEAK / true_peak(m.x)
+        scale = PEAK * gain(-ROOM * name.startswith("Kong")) / true_peak(m.x)
         start = at(table[name][0])
         whole[start:start + len(m.x)] = m.x * scale
         write(m.x * scale, os.path.join(OUT, "parts", name + ".ogg"))
         marks += [(name, part, start + at(i), table[name][0] + when, piece * scale) for part, i, when, piece in m.parts]
-    made, peak = write(whole, os.path.join(OUT, "fighter_sounds.ogg"))
+    made, peak = write(whole, os.path.join(OUT, "fighter_sounds.ogg"), 1)  # not made softer: the sounds that were there would change
 
     print(f"fighter_sounds.ogg: {len(made) / SR:.3f} s, true peak {20 * np.log10(peak):.2f} dB, {os.path.getsize(os.path.join(OUT, 'fighter_sounds.ogg')) // 1024} KB")
     print("Config.Sound.Clips:")
@@ -343,13 +445,15 @@ def main():
     text = open(os.path.join(ROOT, "src/ReplicatedStorage/Transformation/Config.luau")).read()
     written = {k: (float(a), float(b)) for k, a, b in re.findall(r"(\w+) = \{ ([\d.]+), ([\d.]+) \}", text[text.index("Clips = {"):text.index(":: { [string]: { number } }")])}
     assert written == table, f"Config.Sound.Clips is not the table above: {written}"
+    times = [float(re.search(rf"KongGun = \{{.*?\b{key} = ([\d.]+)", text, re.S)[1]) for key in ("Launch", "At")]
+    assert times == [LAUNCH, THROW], f"Config.Attacks.KongGun has other times: {times}"
     print("Config.Sound.Clips is the same")
 
     print("place of each part, found by correlation in the written file:")
     worst = 0
     for name, part, i, when, piece in marks:
         off, like = match(made, piece, i)
-        worst = max(worst, abs(off)) if like > 0.1 else worst
+        worst = max(worst, abs(off)) if like > 0.35 else worst  # below, a louder part covers it
         print(f"    {when - table[name][0]:6.3f} s  {part:12s} off by {1000 * off:+6.2f} ms  likeness {like:.2f}")
     print(f"worst offset {1000 * worst:.2f} ms")
 
@@ -362,6 +466,11 @@ def main():
         if len(near) and near.max() > 0.01 and near.max() > 2 * np.percentile(around, 99):
             odd.append((part, round(j / SR, 3), round(float(near.max()), 4)))
     print(f"joins: {len(edges)} edges, highest sample at an edge {20 * np.log10(jump + 1e-9):.0f} dB, steps out of line: {odd or 'none'}")
+    a = table["KongGun"][0]
+    for wanted, band in [(when, 1500) for when in ACCENTS] + [(LAUNCH, 300), (THROW, 5000)]:
+        print(f"Kong Gun, accent at {wanted:.2f} s: heard {1000 * (onset(made, a + wanted, 0.012, band) - a - wanted):+.1f} ms from it")
+    for name, (x, a, b) in {"with a voice, clip 2, 299-301.2 s": (v2.x, 299, 301.2), **{name: (made, *table[name]) for name in table if name.startswith("Kong")}}.items():
+        print("harmonics of %s: %.2f, %.2f at most" % (name, *harmonic(x, a, b)))
     best, number, when, place, explained, chance, count = voices(made, {1: v1, 2: v2})
     print(f"voices: {count} pieces looked for; likeness {best:.2f} at most ({when:.2f} s of clip {number}, {place:.2f} s of the file), {explained} higher ones are the same effect under the voice; by chance {chance:.2f}")
     if len(sys.argv) > 3:
@@ -370,8 +479,8 @@ def main():
 
 def picture(made, table, marks, path):
     from PIL import Image, ImageDraw
-    w, rows = 2000, [(0.0, 9.75), (9.75, len(made) / SR)]
-    im = Image.new("RGB", (w, 1260), "white")
+    w, rows = 2000, [(0.0, 9.7), (9.7, 19.5), (19.5, len(made) / SR)]
+    im = Image.new("RGB", (w, 630 * len(rows)), "white")
     d = ImageDraw.Draw(im)
     for r, (a, b) in enumerate(rows):
         y0 = 630 * r
@@ -395,7 +504,7 @@ def picture(made, table, marks, path):
             d.line((across(s), y0 + 212, across(s), y0 + 222), fill=(0, 0, 0))
         row = 0
         for name, part, _, when, _ in marks:
-            if a <= when < b and (r == 0 or part == name or part.endswith(("wind", "punch"))):
+            if a <= when < b and (r != 1 or part == name or part.endswith(("wind", "punch"))):
                 d.line((across(when), y0, across(when), y0 + 602), fill=(210, 40, 40))
                 d.text((across(when) + 3, y0 + 2 + 11 * (row % 4)), part, fill=(150, 0, 0))
                 row += 1

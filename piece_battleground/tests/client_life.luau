@@ -1,5 +1,5 @@
 -- Life of the views: many random starts, cancels, deaths, respawns, streaming, late joins and leavers, with a body and
--- effects that sometimes break. Then the basic attack as everybody sees it, the blows and the steel sound. At the end nothing is left and every avatar is exactly as before.   lune run tests/client_life
+-- effects that sometimes break. Then the basic attack and the special ones as everybody sees them, the blows and the steel sound. At the end nothing is left and every avatar is exactly as before.   lune run tests/client_life
 local roblox = require("@lune/roblox")
 local Mock = require("./client_mock")
 local Vector3, CFrame, Enum = roblox.Vector3, Mock.CFrame, Mock.Enum
@@ -77,6 +77,17 @@ function Rig.new(template, character)
 		tell("body", index, age, character)
 		risk("Strike")
 	end
+	function self:Attack(id, age)
+		check(not self.isGone and self.stands, "the body stands before it attacks")
+		check(id == "KongGun" and age >= 0 and age < 1.25, `attack {id}, {age} s old`)
+		tell("gun body", id, age, character)
+		risk("Rig.Attack")
+	end
+	function self:StopAttack()
+		check(not self.isGone, "a living body lets go of it")
+		tell("gun body stops", nil, 0, character)
+		risk("Rig.StopAttack")
+	end
 	function self:SetVisible(alpha)
 		check(alpha >= 0 and alpha <= 1, "alpha")
 		self.alpha = alpha
@@ -115,6 +126,21 @@ function Fx.new(context)
 		tell("burst", index, 0, context.character)
 		risk("Fx.Impact")
 	end
+	function self:Attack(id, age)
+		check(not self.isGone and id == "KongGun" and age >= 0 and age < 1.25, "effects of an attack")
+		tell("gun lines", id, age, context.character)
+		risk("Fx.Attack")
+	end
+	function self:StopAttack()
+		check(not self.isGone, "living effects let go of it")
+		tell("gun lines stop", nil, 0, context.character)
+		risk("Fx.StopAttack")
+	end
+	function self:AttackImpact(id, at, way, isHit)
+		check(not self.isGone and id == "KongGun" and typeof(at) == "Vector3" and typeof(way) == "Vector3" and type(isHit) == "boolean", "effects of its blow")
+		tell("gun burst", isHit, 0, context.character)
+		risk("Fx.AttackImpact")
+	end
 	function self:Revert(at)
 		check(typeof(at) == "CFrame", "Revert frame")
 		calls.revert += 1
@@ -144,6 +170,38 @@ for what, name in { ring = "bounce", swing = "strike", blow = "impact" } do -- t
 		tell(what, value, 0, if what == "blow" then where else where.Parent)
 		risk("Sounds." .. name)
 		return play(where, value)
+	end
+end
+local gunSounds = {} -- each sound of an attack: how loud it was last asked to be, and if it is over
+do
+	local play, land = Sounds.attack, Sounds.attackImpact
+	Sounds.attack = function(root, id, age)
+		check(root:IsA("BasePart") and id == "KongGun" and age >= 0 and age < 1.25, "the sound of an attack")
+		tell("gun voice", id, age, root.Parent)
+		risk("Sounds.attack")
+		local sound = play(root, id, age)
+		if not sound then
+			return nil
+		end
+		local own = { level = 1, isOver = false }
+		table.insert(gunSounds, own)
+		return {
+			Fade = function(_, level)
+				check(not own.isOver and level <= own.level and level >= 0, "it only goes down")
+				own.level = level
+				sound:Fade(level)
+			end,
+			Destroy = function()
+				own.isOver = true
+				sound:Destroy()
+			end,
+		}
+	end
+	Sounds.attackImpact = function(at, id, isHit)
+		check(typeof(at) == "Vector3" and id == "KongGun" and type(isHit) == "boolean", "the sound of its blow")
+		tell("gun blow", isHit, 0, at)
+		risk("Sounds.attackImpact")
+		return land(at, id, isHit)
 	end
 end
 local template = Mock.make("Model", "Fighter", client.shared)
@@ -702,6 +760,340 @@ check(#client.warnings == 3 and alive.Rig == 2 and isHidden(body) and #heard("st
 Rig.new = guarded
 table.clear(client.warnings)
 
+-- 6. the special attack -----------------------------------------------------------------------------------------------------------------
+local GUN = "KongGun"
+local gun = Config.Attacks[GUN]
+local GunImpact = client.shared.Remotes.AttackImpact
+local function gunAnswer(character, start) -- what the server writes; nil: over, or interrupted
+	character:SetAttribute("AttackName", if start then GUN else nil)
+	character:SetAttribute("AttackStart", start)
+end
+local function lens() -- how far the camera is from the player's own: studs backward, studs elsewhere, degrees
+	local slide = client.look:PointToObjectSpace(client.camera.CFrame.Position)
+	return slide.Z, math.abs(slide.X) + math.abs(slide.Y), client.camera.FieldOfView - 70
+end
+local function gunReady() -- rested, and the server too
+	gunAnswer(body, nil)
+	root.AssemblyLinearVelocity = Vector3.zero
+	frames(gun.Cooldown + 0.5)
+	table.clear(told)
+	check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, "the player's own camera at rest")
+end
+
+local function begin() -- a healthy body, transformed for a while
+	stop(me)
+	frames(5)
+	start(me, 12)
+	me:SetAttribute("TransformState", "Transformed")
+	frames(0.3)
+end
+begin()
+
+-- seen, heard and felt at once; the answer changes nothing
+gunReady()
+check(Input.attack(GUN), "it starts")
+began = client.now
+local back, forward, narrow, wide, farthest = 0, 0, 0, 0, 0
+local isBack
+quickest = 0
+for i = 1, 90 do
+	client.frame(FRAME)
+	if i == 1 then
+		check(#heard("gun body") == 1 and #heard("gun lines") == 1 and #heard("gun voice") == 1, "body, effects and sound in the frame of the key")
+		check(near(heard("gun body")[1].age, 0) and near(heard("gun voice")[1].age, FRAME, FRAME), "from their start")
+	elseif i == 6 then
+		gunAnswer(body, began + 0.05)
+	elseif i == 82 then
+		gunAnswer(body, nil)
+	end
+	local age = client.now - began
+	local slide, aside, degrees = lens()
+	check(aside < 1e-4, "straight back and forth")
+	if age < gun.Launch then
+		check(slide >= 0 and degrees <= 0, `back while he gathers his strength: {slide}, {degrees}`)
+	end
+	back, forward = math.max(back, slide), math.min(forward, slide)
+	narrow, wide = math.min(narrow, degrees), math.max(wide, degrees)
+	quickest = math.max(quickest, last.speed)
+	if age >= gun.Launch + gun.Camera.Return + 1e-6 then
+		isBack = true
+		check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, `exactly the player's camera again {age} s after the start`)
+	end
+end
+check(near(back, gun.Camera.Back, 0.05) and near(narrow, -gun.Camera.Narrow, 0.1), `back {back} studs, {narrow} degrees`)
+check(forward < -gun.Camera.Forward * 0.75 and wide > gun.Camera.Wide * 0.75, `then forward {forward} studs, {wide} degrees`)
+check(isBack and #heard("gun body") == 1 and #heard("gun lines") == 1 and #heard("gun voice") == 1, "the answer plays nothing again")
+check(#heard("gun body stops") == 0 and #heard("gun lines stop") == 0 and gunSounds[#gunSounds].level == 1, "and its end interrupts nothing")
+check(quickest < 1, `the legs do not run during the spring: {quickest}`)
+
+-- interrupted: the body, the effects, the sound and the camera let go of it, smoothly
+for _, age in { 0.3, 0.6 } do
+	gunReady()
+	Input.attack(GUN)
+	local started = client.now
+	frames(0.1)
+	gunAnswer(body, started + 0.05)
+	while client.now - started < age - 1e-6 do
+		client.frame(FRAME)
+	end
+	local slideBefore, _, degreesBefore = lens()
+	check(math.abs(slideBefore) > 0.5, "the camera is away")
+	gunAnswer(body, nil)
+	client.frame(FRAME)
+	local sound = gunSounds[#gunSounds]
+	check(#heard("gun body stops") == 1 and #heard("gun lines stop") == 1, "told once to the body and to the effects")
+	local previous = slideBefore
+	for i = 1, 14 do
+		local slide, _, degrees = lens()
+		check(math.abs(slide) <= math.abs(previous) + 1e-6 and math.abs(degrees) <= math.abs(degreesBefore) + 1e-6, "the camera only comes back")
+		check(math.abs(slide - previous) < 0.8, `without a jump: {slide - previous} studs`)
+		previous = slide
+		client.frame(FRAME)
+		check(i < 8 or sound.isOver, "the sound is gone after a tenth of a second")
+	end
+	check(sound.level < 0.35 and client.camera.CFrame == client.look and client.camera.FieldOfView == 70, `the sound went down first ({sound.level}), the camera is the player's`)
+	frames(1)
+	check(#heard("gun body") == 1 and #heard("gun body stops") == 1, "and that is all")
+end
+
+-- walls behind him, first person, and who wants none of it
+gunReady()
+client.walls = function(from, direction, length) -- a wall 0.9 stud behind the player's camera
+	local speed = direction:Dot(-client.look.LookVector)
+	local free = (0.9 - (from - client.look.Position):Dot(-client.look.LookVector) - 0.45) / math.max(speed, 1e-9)
+	return if speed > 1e-6 and free < length then math.max(free, 0) else nil
+end
+Input.attack(GUN)
+back = 0
+for _ = 1, 90 do
+	client.frame(FRAME)
+	back = math.max(back, (lens()))
+end
+check(back < 0.46, `not through the wall behind him: {back}`)
+client.walls = nil
+gunReady()
+local wasLook, wasFocus = client.look, client.focus
+client.look, client.focus = CFrame.new(0, 5, 0), CFrame.new(0, 5, -0.5)
+Input.attack(GUN)
+for _ = 1, 90 do
+	client.frame(FRAME)
+	check(near((lens()), 0, 1e-6), "first person: the eye stays in the head")
+end
+client.look, client.focus = wasLook, wasFocus
+for _, refuse in { function(isOn)
+	me:SetAttribute("CameraEffects", if isOn then false else nil)
+end, function(isOn)
+	client.game.GuiService.ReducedMotionEnabled = isOn
+end } do
+	gunReady()
+	refuse(true)
+	Input.attack(GUN)
+	for i = 1, 90 do
+		client.frame(FRAME)
+		check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, "the camera is never touched")
+		if i == 45 then
+			Mock.fire(GunImpact, "OnClientEvent", 11, GUN, Vector3.new(0, 4, -6), -Vector3.zAxis, his)
+		end
+	end
+	check(#heard("gun body") == 1 and #heard("gun burst") == 1, "everything else is there")
+	refuse(false)
+end
+gunReady()
+Input.attack(GUN)
+frames(0.3)
+me:SetAttribute("CameraEffects", false)
+client.frame(FRAME)
+check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, "switched off in the middle: at once")
+me:SetAttribute("CameraEffects", nil)
+frames(2)
+
+-- a hit, then the attack once its blow is out: the body goes on from one to the other
+gunReady()
+click()
+client.frame(FRAME)
+Input.attack(GUN)
+frames(0.05)
+check(#heard("body") == 1 and #heard("gun body") == 0, "the blow first")
+frames(0.6)
+check(#heard("body") == 1 and #heard("gun body") == 1 and heard("gun body")[1].age < 0.02, "then the attack, from its start")
+frames(2)
+
+-- somebody else: at its true age, for who arrives in the middle too
+gunAnswer(his, client.now - 0.12)
+table.clear(told)
+client.frame(FRAME)
+seen = heard("gun body")
+check(#seen == 1 and seen[1].who == his and near(seen[1].age, 0.12), `at its true age: {seen[1] and seen[1].age}`)
+check(near(heard("gun lines")[1].age, 0.12) and near(heard("gun voice")[1].age, 0.12, 1.1 * FRAME), "effects and sound too")
+check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, "the camera of the others does not move")
+frames(1.2)
+gunAnswer(his, nil)
+frames(0.3)
+check(#heard("gun body") == 1 and #heard("gun body stops") == 0, "once, to its end")
+gunAnswer(his, client.now)
+frames(0.3)
+gunAnswer(his, nil)
+client.frame(FRAME)
+check(#heard("gun body stops") == 1 and #heard("gun lines stop") == 1, "interrupted in front of us")
+frames(0.5)
+gunAnswer(his, client.now - 3)
+frames(0.2)
+his:SetAttribute("AttackName", "Nothing")
+his:SetAttribute("AttackStart", client.now)
+frames(0.2)
+his:SetAttribute("AttackName", GUN)
+his:SetAttribute("AttackStart", "now")
+frames(0.2)
+check(#heard("gun body") == 2 and #heard("gun voice") == 2, "one that is over, and values that mean nothing, are ignored")
+gunAnswer(his, nil)
+his.HumanoidRootPart.CFrame = CFrame.new(900, 3, 0)
+frames(0.5)
+table.clear(told)
+gunAnswer(his, client.now)
+frames(0.3)
+check(#heard("gun body") == 1 and heard("gun body")[1].age < 0.11 and #heard("gun voice") == 0, "far away: seen, not heard")
+his.HumanoidRootPart.CFrame = CFrame.new(20, 3, 0)
+frames(1.5)
+gunAnswer(his, client.now)
+table.clear(told)
+frames(0.2)
+his.Parent = nil -- streamed out in the middle, and back
+frames(0.2)
+his.Parent = client.workspace
+frames(0.2)
+seen = heard("gun body")
+check(#seen == 2 and seen[2].age > 0.38 and seen[2].age < 0.48 and #heard("gun voice") == 2 and heard("gun voice")[2].age > 0.38, `back in the middle of it: {#seen}, {seen[2] and seen[2].age}`)
+his.Parent = nil
+frames(1.5)
+his.Parent = client.workspace
+frames(0.3)
+check(#heard("gun body") == 2, "back too late for it")
+gunAnswer(his, nil)
+stop(rival)
+frames(5)
+gunAnswer(his, client.now - 0.6)
+table.clear(told)
+start(rival, 20)
+frames(0.2)
+seen = heard("gun body")
+check(#seen == 1 and seen[1].age > 0.6 and seen[1].age < 0.66, `who was not there when it started: {seen[1] and seen[1].age}`)
+frames(1)
+gunAnswer(his, nil)
+
+-- its blow
+local function gunBlow(...)
+	Mock.fire(GunImpact, "OnClientEvent", ...)
+	local most = 0
+	for _ = 1, 45 do
+		client.frame(FRAME)
+		most = math.max(most, (client.camera.CFrame.Position - client.look.Position).Magnitude)
+	end
+	return most
+end
+gunReady()
+local ahead = -Vector3.zAxis
+own = gunBlow(11, GUN, Vector3.new(0, 4, -6), ahead, his)
+check(heard("gun burst")[1].value == true and heard("gun burst")[1].who == body and heard("gun blow")[1].value == true, "an enemy: effects of the attacker and sound")
+check(own > 0.05 and own < 0.3, `a small bump for who gives it: {own} studs`)
+check(near(gunBlow(77, GUN, Vector3.new(0, 4, 0), ahead, body), own, 0.02) and heard("gun burst")[2].who == his, "and for who takes it")
+check(gunBlow(77, GUN, Vector3.new(50, 4, 0), ahead, Mock.make("Model", "Dummy")) == 0, "not for the others")
+table.clear(told)
+check(gunBlow(11, GUN, Vector3.new(0, 4, -6), ahead) == 0, "a wall: no bump")
+check(heard("gun burst")[1].value == false and heard("gun blow")[1].value == false, "but what a wall does")
+table.clear(told)
+check(near(gunBlow(11, GUN, Vector3.new(0, 4, -6), ahead, nil, true), own, 0.02) and heard("gun burst")[1].value == true and heard("gun blow")[1].value == true, "an enemy whose body is not loaded here is no wall")
+table.clear(told)
+Mock.fire(GunImpact, "OnClientEvent", 11, GUN, Vector3.new(0, 4, -6), ahead, his)
+Mock.fire(GunImpact, "OnClientEvent", 11, GUN, Vector3.new(2, 4, -6), ahead, his)
+check(#heard("gun burst") == 2 and #heard("gun blow") == 1, "two enemies at once are heard once")
+table.clear(told)
+gunBlow(12345, GUN, Vector3.new(0, 4, 0), ahead, his)
+check(#heard("gun burst") == 0 and #heard("gun blow") == 1, "an attacker who is not there: only the sound")
+gunBlow("x", GUN, Vector3.zero, ahead)
+gunBlow(11, "Nothing", Vector3.zero, ahead)
+gunBlow(11, 3, Vector3.zero, ahead)
+gunBlow(11, GUN, nil, ahead)
+gunBlow(11, GUN, Vector3.zero)
+gunBlow()
+check(#heard("gun burst") == 0 and #heard("gun blow") == 1, "values that mean nothing are ignored")
+
+-- a part of it that breaks never stops the others
+check(#client.warnings == 0, "no warning so far: " .. table.concat(client.warnings, "; "))
+local healthy = { rig = last.Attack, fx = Fx.new, voice = Sounds.attack }
+local function broke()
+	error("broken attack")
+end
+for _, part in { "gun body", "gun lines", "gun voice" } do
+	gunReady()
+	table.clear(client.warnings)
+	stop(me)
+	frames(5)
+	if part == "gun body" then
+		local new = Rig.new
+		Rig.new = function(...)
+			local self = new(...)
+			self.Attack, self.StopAttack = broke, broke
+			return self
+		end
+		start(me, 12)
+		frames(0.3)
+		Rig.new = new
+	elseif part == "gun lines" then
+		Fx.new = function(...)
+			local self = healthy.fx(...)
+			self.Attack, self.StopAttack, self.AttackImpact = broke, broke, broke
+			return self
+		end
+		start(me, 12)
+		frames(0.3)
+		Fx.new = healthy.fx
+	else
+		Sounds.attack = broke
+		start(me, 12)
+	end
+	me:SetAttribute("TransformState", "Transformed")
+	frames(0.3)
+	table.clear(told)
+	local warnings = #client.warnings
+	Input.attack(GUN)
+	frames(0.3)
+	Mock.fire(GunImpact, "OnClientEvent", 11, GUN, Vector3.new(0, 4, -6), ahead, his)
+	gunAnswer(body, client.now - 0.3)
+	client.frame(FRAME)
+	gunAnswer(body, nil)
+	frames(1)
+	for _, what in { "gun body", "gun lines", "gun voice" } do
+		check(#heard(what) == (if what == part then 0 else 1), `{part} broke: {what} {#heard(what)}`)
+	end
+	check(#client.warnings > warnings or part == "gun voice", "said")
+	check(isHidden(body) and alive.Rig == 2 and alive.Fx == 2, "the fighter and his effects are still there")
+	check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, "and the camera is the player's")
+	Sounds.attack = healthy.voice
+end
+table.clear(client.warnings)
+
+-- locked, dead or himself again in the middle
+gunReady()
+Input.attack(GUN)
+frames(0.3)
+body:SetAttribute("Immobilized", true)
+client.frame(FRAME)
+client.frame(FRAME)
+check(#heard("gun body stops") == 1 and #heard("gun lines stop") == 1, "an enemy locks him: it stops")
+frames(0.3)
+check(client.camera.CFrame == client.look and gunSounds[#gunSounds].isOver, "with its camera and its sound")
+body:SetAttribute("Immobilized", nil)
+gunReady()
+Input.attack(GUN)
+frames(0.3)
+stop(me)
+client.frame(FRAME)
+check(#heard("gun body stops") == 1, "the end of the transformation stops it")
+frames(5)
+check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70 and gunSounds[#gunSounds].isOver and not isHidden(body), "nothing of it stays")
+begin()
+root.AssemblyLinearVelocity = Vector3.zero
+
 -- death in the middle of a hit
 local held = client.press("MouseButton1")
 frames(0.6)
@@ -729,7 +1121,7 @@ nothingLeft("after the hits")
 check(picture(body) == before, "avatar as before after the hits")
 table.clear(client.warnings)
 
--- 6. storms -------------------------------------------------------------------------------------------------------------------------
+-- 7. storms -------------------------------------------------------------------------------------------------------------------------
 local players = client.game.Players
 local others = {}
 local function join()
@@ -793,6 +1185,18 @@ local function storm(seconds, risky)
 				if last then
 					last.landed += 1
 				end
+			elseif who.Character and chance(0.03) then -- special attacks, their blows, their interruptions
+				if who == me then
+					Input.attack(GUN)
+				end
+				if chance(0.7) then
+					gunAnswer(who.Character, client.now - math.random() * 1.4)
+				else
+					gunAnswer(who.Character, nil)
+				end
+				if chance(0.5) then
+					Mock.fire(GunImpact, "OnClientEvent", who.UserId, GUN, Vector3.new(0, 4, 0), ahead, if chance(0.5) then me.Character else nil)
+				end
 			elseif index > 1 and chance(0.003) then
 				if who.Character then
 					pictures[who.Character] = nil
@@ -819,10 +1223,13 @@ for round = 1, 12 do
 		check(now == old, `storm {round}: an avatar is not as before:\n{old}\n--\n{now}`)
 	end
 	check(client.camera.CFrame == client.look and client.camera.FieldOfView == 70, `storm {round}: camera`)
+	for _, sound in gunSounds do
+		check(sound.isOver, `storm {round}: the sound of an attack is left`)
+	end
 end
 check(client.drift < 1e-4, "the camera never drifted")
 
--- 7. stopped in full action -----------------------------------------------------------------------------------------------------------
+-- 8. stopped in full action -----------------------------------------------------------------------------------------------------------
 start(me, 3)
 frames(1)
 Controller.stop()

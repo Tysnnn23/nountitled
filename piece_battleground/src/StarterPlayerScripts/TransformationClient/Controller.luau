@@ -16,6 +16,7 @@ local Timeline = require(Shared.Timeline)
 local CameraRig = require(script.Parent.CameraRig)
 local Input = require(script.Parent.Input)
 local Sounds = require(script.Parent.Sounds)
+local Special = require(script.Parent.Special)
 local View = require(script.Parent.View)
 
 local Controller = {}
@@ -110,6 +111,31 @@ local function followHit(view: View.View)
 	end
 end
 
+-- The same for the special attacks, except that they can also stop.
+local function followAttack(view: View.View)
+	local id: any, start: any
+	if view.subject.isLocal then
+		id, start = Input.attacking()
+	else
+		local character = view.subject.character
+		id, start = character:GetAttribute(names.AttackName), character:GetAttribute(names.AttackStart)
+	end
+	if typeof(id) == "string" and typeof(start) == "number" then
+		view:Attack(id, start)
+	else
+		view:Attack(nil, 0)
+	end
+end
+
+local function isNews(attackerId: number): boolean -- one blow on several enemies is heard once
+	local now = os.clock()
+	if now - (heard[attackerId] or -math.huge) <= SAME_BLOW then
+		return false
+	end
+	heard[attackerId] = now
+	return true
+end
+
 -- The server says that a blow has really hurt somebody.
 local function onImpact(attackerId: unknown, index: unknown, at: unknown, target: unknown)
 	if typeof(attackerId) ~= "number" or typeof(index) ~= "number" or typeof(at) ~= "Vector3" then
@@ -120,13 +146,34 @@ local function onImpact(attackerId: unknown, index: unknown, at: unknown, target
 			watched.view:Impact(at, index)
 		end
 	end
-	local now = os.clock()
-	if now - (heard[attackerId] or -math.huge) > SAME_BLOW then
-		heard[attackerId] = now
+	if isNews(attackerId) then
 		View.attempt("son", Sounds.impact, at, index)
 	end
 	if attackerId == player.UserId or (target ~= nil and target == player.Character) then
 		camera:Kick(if index == LAST then Config.Look.LastHitKick else Config.Look.HitKick)
+	end
+end
+
+-- The blow of a special attack has touched an enemy, or a wall when there is no target.
+-- isStruck: an enemy, even when his body arrives here as nil: not loaded so far away, or already removed.
+local function onAttackImpact(attackerId: unknown, id: unknown, at: unknown, way: unknown, target: unknown, isStruck: unknown)
+	if typeof(attackerId) ~= "number" or typeof(id) ~= "string" or typeof(at) ~= "Vector3" or typeof(way) ~= "Vector3" then
+		return
+	end
+	local rules, isHit = Special.rules[id], target ~= nil or isStruck == true
+	if not rules then
+		return
+	end
+	for who, watched in shown do
+		if who.UserId == attackerId then
+			watched.view:AttackImpact(id, at, way, isHit)
+		end
+	end
+	if isNews(attackerId) then
+		View.attempt("son", Sounds.attackImpact, at, id, isHit)
+	end
+	if isHit and (attackerId == player.UserId or target == player.Character) then
+		camera:Kick(rules.HitKick)
 	end
 end
 
@@ -155,6 +202,13 @@ local function feelLanding(watched: Watched, power: number)
 	watched.landed = landed
 end
 
+-- What the camera has to know of the attack that the local player makes.
+local function ownAttack(now: number): CameraRig.Attack?
+	local id, start = Input.attacking()
+	local rules = if id then Special.rules[id] else nil
+	return if rules then { age = now - start, launch = rules.Launch, look = rules.Camera } else nil
+end
+
 local function step(dt: number)
 	local now = Workspace:GetServerTimeNow()
 	followAll(now)
@@ -169,6 +223,7 @@ local function step(dt: number)
 		if wait then
 			due[who] = wait
 			followHit(view)
+			followAttack(view)
 			view:UpdateBody(t, wait, zoom)
 		end
 		if t < Timeline.DURATION and not view.revert then
@@ -186,9 +241,9 @@ local function step(dt: number)
 	if view and not view.revert and not view.isOver then
 		local subject = view.subject
 		local t = now - subject.start
-		camera:Update(dt, { root = subject.root, humanoid = subject.humanoid, t = t }, if view.rig then subject.humanoid else nil, t, felt)
+		camera:Update(dt, { root = subject.root, humanoid = subject.humanoid, t = t }, if view.rig then subject.humanoid else nil, t, felt, ownAttack(now))
 	else
-		camera:Update(dt, nil, nil, 0, felt)
+		camera:Update(dt, nil, nil, 0, felt, nil)
 	end
 
 	for who, wait in due do
@@ -228,12 +283,14 @@ function Controller.start()
 		camera:Show(true)
 	end))
 	RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 1, step)
-	task.spawn(function()
-		local remote = Shared:WaitForChild("Remotes"):WaitForChild(Config.Remotes.Impact)
-		if remote:IsA("RemoteEvent") then
-			table.insert(links, remote.OnClientEvent:Connect(onImpact))
-		end
-	end)
+	for name, callback in { [Config.Remotes.Impact] = onImpact, [Config.Remotes.AttackImpact] = onAttackImpact } do
+		task.spawn(function()
+			local remote = Shared:WaitForChild("Remotes"):WaitForChild(name)
+			if remote:IsA("RemoteEvent") then
+				table.insert(links, remote.OnClientEvent:Connect(callback))
+			end
+		end)
+	end
 	task.spawn(preload)
 end
 

@@ -7,7 +7,7 @@ local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 
 local Textures = {}
 
-export type Picture = { id: string, isSheet: boolean, isOwn: boolean } -- isSheet: 4 x 4 frames, played once over a life
+export type Picture = { id: string, grid: number, isOwn: boolean } -- grid: frames in a row and in a column, played once over a life; 1: one single picture
 
 local PARTICLES = "rbxasset://textures/particles/"
 local PUFF, SOFT, STAR, RING = PARTICLES .. "smoke_main.dds", PARTICLES .. "explosion01_implosion_main.dds", PARTICLES .. "sparkles_main.dds", PARTICLES .. "explosion01_shockwave_main.dds"
@@ -15,9 +15,10 @@ local BUILT_IN: { [string]: string } = {
 	Smoke = PUFF, Dust = PUFF, DustB = PUFF, CurlR = PUFF, CurlL = PUFF,
 	Trunk = SOFT, RibbonA = SOFT, RibbonB = SOFT, Whip = SOFT, Wind = SOFT,
 	Glow = SOFT, Ink = SOFT, Ember = SOFT, Flash = STAR, Shock = SOFT,
+	Spikes = STAR, Nova = STAR, Shard = STAR,
 	Crack = RING, CrackStrip = SOFT, White = "", -- a beam without a picture is plain
 }
-local SHEETS: { [string]: boolean } = { Smoke = true, Dust = true, DustB = true, CurlR = true, CurlL = true }
+local GRIDS: { [string]: number } = { Smoke = 4, Dust = 4, DustB = 4, CurlR = 4, CurlL = 4, Spikes = 2, Nova = 2 }
 
 local found: { [string]: Picture } = {}
 local warned = false
@@ -55,11 +56,11 @@ function Textures.get(name: string): Picture
 	local item = assets and assets:FindFirstChild("TEX_" .. name, true)
 	local id: string = item and read(item) or ""
 	if #id > 0 then
-		local picture: Picture = { id = id, isSheet = SHEETS[name] == true, isOwn = true }
+		local picture: Picture = { id = id, grid = GRIDS[name] or 1, isOwn = true }
 		found[name] = picture
 		return picture
 	end
-	return { id = BUILT_IN[name] or SOFT, isSheet = false, isOwn = false }
+	return { id = BUILT_IN[name] or SOFT, grid = 1, isOwn = false }
 end
 
 return Textures

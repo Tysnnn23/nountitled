@@ -27,10 +27,12 @@ export type Pose = {
 	RFore: Vector3, -- elbow -> fist
 	RTwist: Vector3, -- turn of the upper arm, turn of the forearm
 	RShoulder: Vector3, -- added to the natural place of the shoulder
+	RReach: Vector3, -- length of the upper arm, of the forearm; 1 = as built, 0.25 = sunk into the arm, 2 = stretched
 	LArm: Vector3,
 	LFore: Vector3,
 	LTwist: Vector3,
 	LShoulder: Vector3,
+	LReach: Vector3,
 	RFoot: Vector3, -- ball of the foot
 	RSole: Vector3, -- (heel raised, turn to the left, tilt)
 	RKnee: Vector3, -- where the knee points
@@ -58,10 +60,12 @@ local STANCE: Pose = {
 	RFore = v(0.3107, -0.4565, -0.8337),
 	RTwist = v(0, 0, 0),
 	RShoulder = v(0, 0, 0),
+	RReach = v(1, 1, 0),
 	LArm = v(-0.8235, 0.5419, 0.1679),
 	LFore = v(0.6268, -0.6794, -0.3816),
 	LTwist = v(0, 0, 0),
 	LShoulder = v(0, 0, 0),
+	LReach = v(1, 1, 0),
 	RFoot = v(0.888, -0.028, -1.02),
 	RSole = v(27.05, 4.35, 5.77),
 	RKnee = v(0.4929, 0.4257, -0.7589),

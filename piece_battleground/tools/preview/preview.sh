@@ -4,7 +4,8 @@
 #   tools/preview/preview.sh sheet <scene> <out.png> [options of render.py]     e.g. --view "-30,6;90,2" --frames ::8 --cols 9 --cell 220
 #   tools/preview/preview.sh movie <scene> <out.mp4> [options of render.py]     e.g. --view "-25,5" --cell 540
 #
-# Scenes: all (the 9 seconds, idle, walk, run, jump), transformation, avatar, idle, walk, run, strafe, back, jump, strikes, strikes_run, stance.
+# Scenes: all (the 9 seconds, idle, walk, run, jump), transformation, avatar, idle, walk, run, strafe, back, jump, strikes, strikes_run, stance,
+#         kong_gun, kong_gun_run, kong_gun_hit, kong_gun_stop.
 # Needs lune, python with bpy and Pillow, and ffmpeg for a movie.
 # Can be set: TOOLS (folder of lune), PYTHON, FIGHTER_BLEND, FIGHTER_SKELETON, FPS (30), IMPORT (plain or turned), JOBS (2), CORES per job (2).
 set -e
@@ -13,7 +14,7 @@ S=/tmp/claude-0/s/791550625914/scratchpad
 LUNE=${TOOLS:-$S/tools}/lune
 PY=${PYTHON:-$S/venv/bin/python}
 MODE=$1 SCENE=$2 OUT=$3
-[ -n "$OUT" ] || { sed -n '2,10p' "$0"; exit 1; }
+[ -n "$OUT" ] || { sed -n '2,11p' "$0"; exit 1; }
 shift 3
 
 [ -d "$S/work/anim" ] && export TMPDIR=${TMPDIR:-$S/work/anim}

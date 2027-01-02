@@ -3,6 +3,7 @@
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local roblox = require("@lune/roblox")
+local serde = require("@lune/serde")
 
 local Mock = {}
 local database = roblox.getReflectionDatabase()
@@ -54,6 +55,7 @@ local EVENTS = {
 	ChildAdded = true, ChildRemoved = true, DescendantAdded = true, DescendantRemoving = true, Activated = true,
 	Ended = true, Loaded = true, CharacterAdded = true, CharacterRemoving = true, PreRender = true, PreSimulation = true, PostSimulation = true,
 	OnClientEvent = true, StateChanged = true, Destroying = true, InputBegan = true, InputEnded = true, WindowFocusReleased = true,
+	Equipped = true, Unequipped = true,
 }
 local EXTRA = { -- read-only or engine values that a test may set
 	Sound = { IsLoaded = true, TimeLength = 0 },
@@ -130,6 +132,15 @@ local function setParent(item, parent)
 			up(parent, function(s)
 				s.events.DescendantAdded:Fire(moved)
 			end)
+		end
+	end
+	if own.ClassName == "Tool" and (old or parent) then -- in the hand, or out of it
+		local isInHand = parent and parent:FindFirstChildOfClass("Humanoid") ~= nil
+		local wasInHand = old and old:FindFirstChildOfClass("Humanoid") ~= nil
+		if isInHand and own.parent == parent then
+			own.events.Equipped:Fire()
+		elseif wasInHand then
+			own.events.Unequipped:Fire()
 		end
 	end
 end
@@ -376,9 +387,23 @@ function Mock.client(fakes)
 			end
 			return list
 		end,
+		GetPlayerFromCharacter = function(all, model)
+			for _, child in all:GetChildren() do
+				if child.Character == model then
+					return child
+				end
+			end
+			return nil
+		end,
 	})
 	client.player = make("Player", "Moi", players)
 	players.LocalPlayer = client.player
+	client.ping = 0
+	extend(client.player, {
+		GetNetworkPing = function()
+			return client.ping
+		end,
+	})
 	make("PlayerGui", "PlayerGui", client.player)
 	make("Backpack", "Backpack", client.player)
 	make("PlayerScripts", "PlayerScripts", client.player)
@@ -392,7 +417,12 @@ function Mock.client(fakes)
 		end,
 	})
 	service("GuiService")
-	service("UserInputService")
+	client.lastInput = Mock.Enum.UserInputType.Keyboard
+	service("UserInputService", {
+		GetLastInputType = function()
+			return client.lastInput
+		end,
+	})
 	service("SoundService")
 	service("CollectionService", {
 		GetTagged = function()
@@ -432,10 +462,22 @@ function Mock.client(fakes)
 
 	-- the files of src/ as instances
 	local files = {}
+	local toolFiles = {} -- name of a tool -> its folder
+	local function makeTool(path, name, parent) -- as Rojo and the place builder read its folder
+		local tool = make("Tool", name, parent)
+		for property, value in serde.decode("json", fs.readFile(path .. "/init.meta.json")).properties do
+			tool[property] = value
+		end
+		return tool
+	end
 	local function mount(path, parent)
 		for _, name in fs.readDir(path) do
 			local full = path .. "/" .. name
-			if fs.isDir(full) then
+			if name:match("%.tool$") then
+				local tool = makeTool(full, name:sub(1, -6), parent)
+				toolFiles[tool.Name] = full
+				mount(full, tool)
+			elseif fs.isDir(full) then
 				mount(full, make("Folder", name, parent))
 			elseif name:match("%.luau$") and not name:match("^init%.") then
 				local class = if name:match("%.client") then "LocalScript" else "ModuleScript"
@@ -541,6 +583,29 @@ function Mock.client(fakes)
 		end
 	end
 
+	-- What the server does with a tool: a copy in the bag, whose script then runs.
+	function client.give(name)
+		local tool = makeTool(assert(toolFiles[name], `no tool {name}`), name, client.player.Backpack)
+		mount(toolFiles[name], tool)
+		for _, item in tool:GetChildren() do
+			if item:IsA("LocalScript") then
+				environment.require(item)
+			end
+		end
+		return tool
+	end
+
+	-- The inventory bar of Roblox: the same tool again puts it away. kind: what it was chosen with.
+	function client.choose(tool, kind)
+		client.lastInput = Mock.Enum.UserInputType[kind or "Keyboard"]
+		local humanoid = client.player.Character.Humanoid
+		local isHeld = tool.Parent == client.player.Character
+		humanoid:UnequipTools()
+		if not isHeld and client.bag then
+			humanoid:EquipTool(tool)
+		end
+	end
+
 	-- A finger, a button of the mouse or of a gamepad: input = client.press(type, key, isProcessed) ; client.release(input)
 	function client.press(kind, code, isProcessed, item)
 		local input = make("InputObject", "InputObject", nil, {
@@ -548,12 +613,17 @@ function Mock.client(fakes)
 			KeyCode = if code then Mock.Enum.KeyCode[code] else Mock.Enum.KeyCode.Unknown,
 			UserInputState = Mock.Enum.UserInputState.Begin,
 		})
+		client.lastInput = input.UserInputType
 		if item then
 			state[item].events.InputBegan:Fire(input)
 		end
 		act(input)
 		-- the default controls bind the right trigger to the tools (BindActivate): the engine always calls it processed
 		state[services.UserInputService].events.InputBegan:Fire(input, isProcessed == true or item ~= nil or code == "ButtonR2")
+		local held = client.player.Character and client.player.Character:FindFirstChildOfClass("Tool")
+		if held and not isProcessed and not item and (kind == "MouseButton1" or code == "ButtonR2") then -- the tool in the hand hears it too
+			state[held].events.Activated:Fire()
+		end
 		return input
 	end
 	function client.release(input)
@@ -564,6 +634,47 @@ function Mock.client(fakes)
 	client.require = environment.require
 	function client.module(name)
 		return environment.require(client.scripts:FindFirstChild(name) or client.shared:FindFirstChild(name))
+	end
+
+	-- The modules of the real server, by name. parts: those that are replaced; players: the service of the same name.
+	function client.serve(parts, players)
+		local nodes, done = {}, {}
+		local function node(path, parent)
+			nodes[path] = nodes[path] or setmetatable({ path = path, Parent = parent }, {
+				__index = function(self, name)
+					return node(path .. "/" .. name, self)
+				end,
+			})
+			return nodes[path]
+		end
+		local root = node(SOURCE .. "ServerScriptService/Transformation")
+		local function load(item)
+			if type(item) ~= "table" or not rawget(item, "path") then
+				return environment.require(item)
+			end
+			local name = item.path:match("[^/]+$")
+			if parts[name] then
+				return parts[name]
+			end
+			if done[name] == nil then
+				local scope = {}
+				for key, value in environment do
+					scope[key] = value
+				end
+				scope.script, scope.require, scope.warn = item, load, error
+				scope.OverlapParams = { new = function()
+					return {}
+				end }
+				scope.game = { GetService = function(_, service)
+					return if service == "Players" then players else game:GetService(service)
+				end }
+				done[name] = luau.load(fs.readFile(item.path .. ".luau"), { debugName = name, environment = scope, injectGlobals = true })()
+			end
+			return done[name]
+		end
+		return function(name)
+			return load(root[name])
+		end
 	end
 
 	-- One frame: undo, the camera scripts of the game, our step. orbit() is the player's own camera.

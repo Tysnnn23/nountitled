@@ -201,7 +201,7 @@ function mock.world(options)
 				turn = CFrame.Angles(math.rad(roll(-1, 1) * self.SpreadAngle.Y), math.rad(roll(-1, 1) * self.SpreadAngle.X), 0)
 			end
 			local way = frame.Rotation * (turn * DIRECTIONS[self.EmissionDirection.Name])
-			table.insert(world.particles, { from = self, born = world.now, life = if o.longest then self.Lifetime.Max else roll(self.Lifetime.Min, self.Lifetime.Max), at = frame.Position, velocity = way * roll(self.Speed.Min, self.Speed.Max), turn = roll(self.Rotation.Min, self.Rotation.Max), spin = roll(self.RotSpeed.Min, self.RotSpeed.Max) })
+			table.insert(world.particles, { from = self, born = world.now, life = if o.longest then self.Lifetime.Max else roll(self.Lifetime.Min, self.Lifetime.Max), at = frame.Position, hung = frame.Position, velocity = way * roll(self.Speed.Min, self.Speed.Max), turn = roll(self.Rotation.Min, self.Rotation.Max), spin = roll(self.RotSpeed.Min, self.RotSpeed.Max) })
 		end
 	end
 	function Instance.Clear(self)
@@ -221,6 +221,11 @@ function mock.world(options)
 			else
 				p.velocity = p.velocity * 2 ^ (-p.from.Drag * dt) + p.from.Acceleration * dt
 				p.at += p.velocity * dt
+				if p.from._data.LockedToPart then -- goes with the place it came from
+					local now = p.from.Parent.WorldCFrame.Position
+					p.at += now - p.hung
+					p.hung = now
+				end
 			end
 		end
 		world.peak = math.max(world.peak, #world.particles)
@@ -241,6 +246,14 @@ function mock.world(options)
 	function Instance.Raycast(_, from, way, params)
 		world.raycasts += 1
 		assert(params.FilterDescendantsInstances, "no filter")
+		local wall = o.wall -- { z, half, top, color }: a plane that faces +Z
+		if wall and from.Z > wall.z and from.Z + way.Z <= wall.z then
+			local at = from + way * ((from.Z - wall.z) / -way.Z)
+			if math.abs(at.X) <= wall.half and at.Y <= wall.top and at.Y >= 0 then
+				world.brick = world.brick or new("Part", { Name = "Wall", Color = wall.color or Color3.fromRGB(150, 110, 90) })
+				return { Position = at, Normal = Vector3.zAxis, Distance = (at - from).Magnitude, Instance = world.brick, Material = Enum.Material.Brick }
+			end
+		end
 		local y, isWater = height(from.X, from.Z)
 		if y and y <= from.Y and y >= from.Y + way.Y then
 			return { Position = Vector3.new(from.X, y, from.Z), Normal = Vector3.yAxis, Distance = from.Y - y, Instance = terrain, Material = if isWater then Enum.Material.Water else Enum.Material.Grass }
@@ -308,6 +321,9 @@ function mock.world(options)
 	for _, name in { "Config", "Timeline", "Rig", "Poses", "Strikes" } do
 		module(shared, name, `{src}/ReplicatedStorage/Transformation/{name}.luau`)
 	end
+	local attacks = new("Folder", { Name = "Attacks" }) -- Rig.luau reads the poses of the special attacks there
+	attacks.Parent = shared
+	module(attacks, "KongGun", `{src}/ReplicatedStorage/Transformation/Attacks/KongGun.luau`)
 	local client = new("Folder", { Name = "TransformationClient" })
 	local home = `{src}/StarterPlayerScripts/TransformationClient`
 	local fx = module(client, "Fx", home .. "/Fx.luau")
@@ -327,6 +343,11 @@ function mock.world(options)
 				NextNumber = function(_, a, b)
 					return roll(a or 0, b or 1)
 				end,
+				NextUnitVector = function()
+					local y, turn = roll(-1, 1), roll(0, 2 * math.pi)
+					local flat = math.sqrt(math.max(1 - y * y, 0))
+					return Vector3.new(flat * math.cos(turn), y, flat * math.sin(turn))
+				end,
 				NextInteger = function(_, a, b)
 					return math.min(math.floor(roll(a, b + 1)), b)
 				end,
@@ -343,10 +364,10 @@ function mock.world(options)
 	-- what the import leaves in the place. lying: shapes with Z up, as some importers give them
 	function world.import(lying)
 		local assets = new("Folder", { Name = "FxAssets" })
-		for name, size in { Ring = Vector3.new(10, 0.26, 10), Wall = Vector3.new(10.68, 1.99, 10.63), Pulse = Vector3.new(9.95, 0.12, 9.81), Lens = Vector3.new(9.87, 5, 0.06), SwirlR = Vector3.new(1.08, 5, 0.53), SwirlL = Vector3.new(1.08, 5, 0.53), PuffA = Vector3.new(8.6, 8.34, 8.6), PuffB = Vector3.new(8.53, 7.62, 8.96), RockA = Vector3.new(1.48, 1.12, 1.14), RockB = Vector3.new(1.55, 1.18, 1.28) } do
+		for name, size in { Ring = Vector3.new(10, 0.26, 10), Wall = Vector3.new(10.68, 1.99, 10.63), Pulse = Vector3.new(9.95, 0.12, 9.81), Lens = Vector3.new(9.87, 5, 0.06), SwirlR = Vector3.new(1.08, 5, 0.53), SwirlL = Vector3.new(1.08, 5, 0.53), PuffA = Vector3.new(8.6, 8.34, 8.6), PuffB = Vector3.new(8.53, 7.62, 8.96), RockA = Vector3.new(1.48, 1.12, 1.14), RockB = Vector3.new(1.55, 1.18, 1.28), Fold = Vector3.new(2.76, 0.79, 2.67) } do
 			new("MeshPart", { Name = "FX_" .. name, Size = if lying then Vector3.new(size.X, size.Z, size.Y) * 2 else size, TextureID = "rbxassetid://9" }).Parent = assets
 		end
-		for _, name in { "Smoke", "Dust", "DustB", "Trunk", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White" } do
+		for _, name in { "Smoke", "Dust", "DustB", "Trunk", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White", "Spikes", "Nova", "Shard" } do
 			new("MeshPart", { Name = "TEX_" .. name, TextureID = "TEX_" .. name }).Parent = assets
 		end
 		assets.Parent = shared
@@ -414,6 +435,45 @@ function mock.world(options)
 			rig.places[name] = Vector3.new(side * 6 * math.cos(angle), 7.6 - 1.6 * x, -6.4 * math.sin(angle))
 			rig.swing = { [name] = true }
 		end
+		-- The body of a Kong Gun, `age` seconds after its start: places read on the real one (Attacks/KongGun.luau) at these times.
+		local JOINTS = { "RightShoulder", "RightElbow", "RightFist", "Chest", "Head", "LeftShoulder", "LeftElbow", "LeftFist", "LeftFoot", "RightFoot" }
+		local PUNCH = {
+			{ 0, { 1.2, 6.2, -0.6 }, { 2.1, 5.9, -2 }, { 2.1, 5.9, -4.2 }, { -0.3, 5.1, -0.5 }, { 0.3, 7.2, -1.5 }, { -1.4, 8, -0.4 }, { -3.9, 9.6, 1 }, { -2.2, 8, -0.7 }, { 0.1, 1.4, -1 }, { 0.9, 1.2, -1 } },
+			{ 0.05, { 1.3, 6.1, -0.2 }, { 2.5, 6, -1.4 }, { 2.7, 6.7, -3.4 }, { -0.3, 4.9, -0.4 }, { 0.4, 7.1, -1.3 }, { -1.3, 7.6, -0.5 }, { -4.3, 8.5, 0.3 }, { -2.9, 7.3, -1.9 }, { -0.1, 1.4, -0.9 }, { 0.9, 1.2, -0.8 } },
+			{ 0.1, { 1.1, 6.8, 1.2 }, { 2.4, 7.5, 1.5 }, { 2.1, 9.4, 1.9 }, { -0.1, 4.9, -0.2 }, { 0.7, 7.1, -0.5 }, { -0.7, 6.9, -0.8 }, { -3.4, 5.2, -1.4 }, { -2.6, 4.3, -4.1 }, { -0.2, 2, -0.9 }, { 0.9, 1.8, -0.7 } },
+			{ 0.2, { 0.5, 7.1, 2.3 }, { 1.5, 8, 3.1 }, { 1.9, 9.7, 4 }, { 0.2, 5.2, 0.2 }, { 1, 7.3, 0.6 }, { -0.1, 7.2, -0.5 }, { -1.8, 4.6, -1.1 }, { -2, 3, -3.5 }, { -0.3, 2.5, -0.9 }, { 1, 2.2, -0.6 } },
+			{ 0.3, { 0.5, 7.1, 2.2 }, { 1.2, 7.8, 2.9 }, { 1.9, 9.1, 3.8 }, { 0.3, 4.9, 0.2 }, { 1.1, 7.1, 0.6 }, { 0.3, 7, -0.8 }, { -1.5, 4.3, -1.3 }, { -1.7, 2.7, -3.7 }, { -0.7, 2, -0.7 }, { 1.2, 1.8, -0.2 } },
+			{ 0.4, { 0.6, 6.4, 1.7 }, { 1.1, 7, 2.2 }, { 1.7, 8.1, 2.9 }, { 0.3, 4, -0.1 }, { 1.2, 6.3, -0.1 }, { 0.3, 5.9, -1.5 }, { -1.9, 3.5, -2 }, { -1.5, 2.1, -4.4 }, { -1.6, 0.6, -0.5 }, { 1.7, 0.6, 0.3 } },
+			{ 0.5, { 0.5, 5.7, -0.2 }, { 0.8, 6, 0.1 }, { 1.4, 6.7, 0.8 }, { -0.1, 3.2, -1.1 }, { 0.5, 5.4, -2 }, { -0.7, 4.5, -3.4 }, { -3.2, 2.6, -4.2 }, { -2.1, 1.5, -6.6 }, { -1.8, 0.3, 0 }, { 1.9, 0.3, 0.7 } },
+			{ 0.55, { 0.6, 4.8, -0.8 }, { 0.8, 5.1, -0.5 }, { 1.4, 5.8, 0.2 }, { -0.3, 2.7, -0.9 }, { 0.1, 4.3, -2.8 }, { -1.5, 3.3, -3.9 }, { -4, 1.8, -5.3 }, { -2.8, 1.2, -7.9 }, { -1.2, 1.1, 2.9 }, { 1.2, 1.4, 3.2 } },
+			{ 0.667, { 0.4, 4.6, -0.8 }, { 0.6, 4.9, -0.5 }, { 1.1, 5.6, 0.3 }, { -0.5, 2.6, -0.8 }, { -0.2, 3.9, -2.7 }, { -1.8, 2.9, -3.8 }, { -4.4, 1.6, -5.1 }, { -3.4, 1.3, -7.8 }, { -0.9, 1.7, 3.9 }, { 0.9, 1.8, 4.4 } },
+			{ 0.7, { 0.6, 5.1, -1.9 }, { 1, 5.6, -2.1 }, { 1.9, 6.7, -2.5 }, { -0.7, 2.6, -0.9 }, { -0.3, 3.8, -2.7 }, { -2, 3.3, -3.6 }, { -4.8, 2.1, -4.7 }, { -4, 2, -7.5 }, { -0.9, 1.8, 3.9 }, { 0.9, 1.8, 4.5 } },
+			{ 0.717, { 1, 5, -2.4 }, { 1.3, 5.5, -3.6 }, { 2, 6.3, -5.7 }, { -0.9, 2.7, -1 }, { -0.4, 3.8, -2.8 }, { -2.1, 3.6, -3.4 }, { -5.1, 2.7, -3.9 }, { -5.6, 3, -6.7 }, { -0.9, 1.8, 3.8 }, { 1, 1.8, 4.5 } },
+			{ 0.733, { 1.3, 4.9, -3 }, { 1.5, 5.5, -5.5 }, { 1.8, 6.3, -9 }, { -1.1, 2.8, -1.1 }, { -0.6, 3.8, -2.9 }, { -2.1, 3.8, -3.2 }, { -5.3, 3.1, -3.1 }, { -7, 3.8, -5.2 }, { -0.9, 1.9, 3.7 }, { 1, 1.8, 4.5 } },
+			{ 0.75, { 1.5, 4.8, -3.3 }, { 1.7, 5.4, -6.5 }, { 1.9, 6.1, -10.5 }, { -1.2, 2.8, -1.2 }, { -0.7, 3.8, -3 }, { -2.1, 4, -3.1 }, { -5.3, 3.5, -2.5 }, { -7.4, 4.5, -4.1 }, { -0.9, 1.9, 3.7 }, { 1, 1.8, 4.5 } },
+			{ 0.8, { 1.5, 4.7, -3.6 }, { 1.7, 5.2, -6.4 }, { 1.8, 5.8, -10.2 }, { -1.3, 2.9, -1.3 }, { -0.8, 4, -3.1 }, { -2, 4.2, -2.9 }, { -4.9, 4.2, -1.4 }, { -7, 6, -0.8 }, { -0.9, 2, 3.4 }, { 1, 1.8, 4.4 } },
+			{ 0.85, { 1.6, 4.6, -3.7 }, { 1.7, 5, -6.6 }, { 1.7, 5.6, -10.2 }, { -1.3, 3.1, -1.3 }, { -1, 4.2, -3.2 }, { -1.8, 4.7, -2.7 }, { -4.3, 5.2, -0.7 }, { -5.6, 7.2, 1 }, { -0.9, 2, 2.9 }, { 0.9, 1.7, 4.3 } },
+			{ 0.875, { 1.3, 4.3, -3.9 }, { 0.8, 4.4, -6.6 }, { 0.2, 4.5, -10 }, { -1.1, 3.4, -1.2 }, { -1, 4.4, -3.2 }, { -1.3, 5.2, -2.5 }, { -3.2, 6.5, -0.2 }, { -3.8, 8.4, 1.9 }, { -0.9, 1.9, 2.5 }, { 0.9, 1.7, 4.1 } },
+			{ 0.9, { 0.5, 3.8, -3.8 }, { -1.1, 3.3, -5.8 }, { -3, 2.5, -8.3 }, { -0.7, 3.8, -1.1 }, { -1, 4.9, -3.1 }, { -0.4, 5.8, -2.2 }, { -1, 8, 0.1 }, { -0.1, 9.1, 2.5 }, { -0.8, 1.7, 2 }, { 1, 1.6, 3.9 } },
+			{ 0.95, { -0.7, 3.8, -3.2 }, { -2.7, 2.8, -3.7 }, { -5.1, 1.6, -4.3 }, { -0.1, 4.2, -0.9 }, { -0.8, 5.7, -2.6 }, { 0.8, 6.6, -2 }, { 1.9, 9.1, -0.3 }, { 4, 8.7, 1.6 }, { -0.7, 1.2, 1 }, { 1, 1.5, 3 } },
+			{ 1.05, { -0.1, 4, -2.3 }, { -1.4, 3.3, -2.8 }, { -3.1, 3.1, -3.9 }, { -0.1, 4, -0.4 }, { -0.4, 5.9, -1.9 }, { 0.7, 6.6, -0.8 }, { 1.3, 8.6, 1.6 }, { 3.1, 9, 3.8 }, { -0.9, 0.2, -0.4 }, { 0.8, 0.3, 0.6 } },
+			{ 1.25, { 1.1, 5.7, -1.1 }, { 1.2, 5.2, -2.8 }, { 0.1, 4.9, -4.5 }, { -0.3, 4.9, -0.2 }, { 0, 6.9, -1.3 }, { -0.6, 7.8, 0.3 }, { -3.2, 9.5, 1.3 }, { -3.1, 8.2, -1.3 }, { -0.3, 1.2, -0.8 }, { 0.8, 1.1, -0.7 } },
+			{ 1.6, { 1.1, 6.2, -0.5 }, { 2, 6, -1.9 }, { 1.9, 6, -4 }, { -0.4, 5.1, -0.4 }, { 0.2, 7.2, -1.4 }, { -1.6, 8, -0.3 }, { -4, 9.8, 1 }, { -2.5, 8.1, -0.9 }, { 0.1, 1.3, -1 }, { 0.9, 1.1, -1 } },
+		}
+		function rig.Punch(_, age)
+			local i = 1
+			while i < #PUNCH - 1 and age >= PUNCH[i + 1][1] do
+				i += 1
+			end
+			local a, b = PUNCH[i], PUNCH[i + 1]
+			local x = math.clamp((age - a[1]) / (b[1] - a[1]), 0, 1)
+			rig.places, rig.swing = table.clone(rig.places), {}
+			for j, name in JOINTS do
+				rig.places[name] = Vector3.new(table.unpack(a[j + 1])):Lerp(Vector3.new(table.unpack(b[j + 1])), x)
+				rig.swing[name] = true
+			end
+			rig.hop = 0
+		end
 		return rig
 	end
 
@@ -431,7 +491,8 @@ function mock.world(options)
 		for _, p in world.particles do
 			local e, x = p.from, (world.now - p.born) / p.life
 			local c = e.Color.Keypoints[1].Value
-			table.insert(out.particles, { name = e.Name, texture = e.Texture, at = { p.at.X, p.at.Y, p.at.Z }, velocity = { p.velocity.X, p.velocity.Y, p.velocity.Z }, size = at(e.Size, x), alpha = 1 - math.clamp(at(e.Transparency, x), 0, 1), turn = p.turn + p.spin * (world.now - p.born), frame = if e._data.FlipbookLayout then math.min(math.floor(x * 16), 15) else -1, color = { c.R, c.G, c.B }, along = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityParallel", lies = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityPerpendicular", z = e.ZOffset, glow = e.LightEmission, bright = e.Brightness })
+			local grid = if e._data.FlipbookLayout then tonumber(string.match(e._data.FlipbookLayout.Name, "%d+$")) else 1
+			table.insert(out.particles, { name = e.Name, texture = e.Texture, at = { p.at.X, p.at.Y, p.at.Z }, velocity = { p.velocity.X, p.velocity.Y, p.velocity.Z }, size = at(e.Size, x), alpha = 1 - math.clamp(at(e.Transparency, x), 0, 1), turn = p.turn + p.spin * (world.now - p.born), frame = if e._data.FlipbookLayout then math.min(math.floor(x * grid * grid), grid * grid - 1) else -1, grid = grid, color = { c.R, c.G, c.B }, along = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityParallel", lies = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityPerpendicular", z = e.ZOffset, glow = e.LightEmission, bright = e.Brightness })
 		end
 		for _, item in workspace:GetDescendants() do
 			if item:IsA("Beam") and item.Enabled and item.Width0 + item.Width1 > 0.02 then

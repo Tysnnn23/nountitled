@@ -9,6 +9,7 @@ Options
     --cols 8 --cell 240            layout of the sheet, size of a picture
     --box x,y,z,height             point looked at and height shown, in studs
     --lens 60                      mm: the smaller, the closer the camera and the stronger the perspective
+    --target 0|1                   show the one who is hit, when the scene has one
     --follow 0|1|2                 the camera follows the fighter; 2: also up and down
     --blend fighter_rig.blend      the model (or FIGHTER_BLEND)
 
@@ -43,6 +44,7 @@ def arguments():
     p.add_argument("--box", default="0,4.6,0,11.5")
     p.add_argument("--lens", type=float, default=60, help="mm: the smaller, the closer the camera and the stronger the perspective")
     p.add_argument("--follow", type=int, default=1)
+    p.add_argument("--target", type=int, default=1)
     p.add_argument("--movie", action="store_true")
     p.add_argument("--part", default="0/1")
     p.add_argument("--samples", type=int, default=6)
@@ -106,6 +108,8 @@ def cube(material):
 
 # ---------------------------------------------------------------------------- the two bodies: the fighter, and the avatar made of boxes
 class Body:
+    targets = True
+
     def __init__(self, blend):
         bpy.ops.wm.open_mainfile(filepath=blend)
         import addon_utils
@@ -141,8 +145,12 @@ class Body:
         self.fade["Face" if item.name == "Head" else item.name] = (item, fade)  # older model files name the mesh like its bone
         self.parts.append((item, points, weights, names))
 
-    def box(self, name):
+    def box(self, name, colour=None):
+        """A cube that stands for a part; with a colour, one of the body that is hit."""
         if name in self.boxes:
+            return self.boxes[name]
+        if colour:
+            self.boxes[name] = cube(plastic(name, colour))
             return self.boxes[name]
         bare = name == "Head" or name.endswith(("Hand", "LowerArm", "Foot"))
         item = cube(plastic("box_" + name, SKIN if bare else TROUSERS if "Leg" in name or name == "LowerTorso" else SHIRT))
@@ -163,6 +171,8 @@ class Body:
         for item in self.boxes.values():
             for o in (item, *item.children):
                 o.hide_render = True
+        for name, m in (frame.get("target") or {}).items() if self.targets else ():
+            self.place(self.box("target_" + name, (0.85, 0.85, 0.9)), m)
         if frame.get("boxes"):
             return self.avatar(frame["boxes"])
         bones = {name: np.array(m).reshape(3, 4) for name, m in frame["bones"].items()}
@@ -182,15 +192,22 @@ class Body:
                 fade.default_value = clear
         return low
 
+    @staticmethod
+    def place(item, m):
+        m = np.array(m).reshape(3, 4)
+        item.matrix_world = Matrix((list(m[0]), list(-m[2]), list(m[1]), (0, 0, 0, 1)))
+        item.hide_render = False
+
     def avatar(self, boxes):
         for item, _ in self.fade.values():
             item.hide_render = True
         low = math.inf
         for name, m in boxes.items():
-            item, m = self.box(name), np.array(m).reshape(3, 4)
-            item.matrix_world = Matrix((list(m[0]), list(-m[2]), list(m[1]), (0, 0, 0, 1)))
-            for o in (item, *item.children):
+            item = self.box(name)
+            self.place(item, m)
+            for o in item.children:
                 o.hide_render = False
+            m = np.array(m).reshape(3, 4)
             if name.endswith("Foot"):
                 low = min(low, m[1, 3] - 0.5 * np.abs(m[1, :3]).sum())
         return low
@@ -247,6 +264,7 @@ def main():
     with open(a.dump) as file:
         frames = chosen(json.load(file)["frames"], a.frames)
     body, scene = Body(a.blend), bpy.context.scene
+    body.targets = bool(a.target)
     camera = stage(scene, a.cell, a.samples)
     camera.data.lens = a.lens
     *centre, height = [float(q) for q in a.box.split(",")]

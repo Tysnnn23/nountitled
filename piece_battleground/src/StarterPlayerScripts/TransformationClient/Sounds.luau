@@ -94,23 +94,23 @@ local function start(self: Playing, name: string, late: number, speed: number)
 	task.delay((to - from) / speed + MARGIN, self.Destroy, self)
 end
 
--- t: seconds since the start of the transformation. nil when there is nothing to play.
-function Sounds.play(root: BasePart, t: number): Playing?
+-- Plays a clip that goes with a movement, at its true speed, t seconds after its beginning. nil when there is nothing to play.
+local function follow(soundName: string, clipName: string, root: BasePart, t: number, volume: number): Playing?
 	local id = soundId()
-	local scene = Settings.Clips.Scene
-	local left = scene[2] - scene[1] - t
+	local clip = Settings.Clips[clipName]
+	local left = clip[2] - clip[1] - t
 	if not id or left < MIN_LENGTH then
 		return nil
 	end
-	local self = make("TransformationSound", id, root, Volumes.Scene)
+	local self = make(soundName, id, root, volume)
 	local sound = self.sound :: Sound
 	if sound.IsLoaded then
-		start(self, "Scene", t, 1)
+		start(self, clipName, t, 1)
 		return self
 	end
 	local origin = os.clock() - t
 	table.insert(self.links, sound.Loaded:Once(function() -- the file arrives after the start: it begins where it should be by now
-		start(self, "Scene", os.clock() - origin, 1)
+		start(self, clipName, os.clock() - origin, 1)
 	end))
 	task.delay(left, function()
 		if not sound.Playing then -- it never came
@@ -120,11 +120,22 @@ function Sounds.play(root: BasePart, t: number): Playing?
 	return self
 end
 
+-- t: seconds since the start of the transformation. nil when there is nothing to play.
+function Sounds.play(root: BasePart, t: number): Playing?
+	return follow("TransformationSound", "Scene", root, t, Volumes.Scene)
+end
+
 -- Short sounds --------------------------------------------------------------------------------------------------------------
 
 local function isHeard(at: Vector3): boolean
 	local camera = Workspace.CurrentCamera
 	return camera == nil or (camera.CFrame.Position - at).Magnitude <= Settings.RollOffMax
+end
+
+local function makeRoom()
+	while #short >= Settings.MostAtOnce do
+		short[1]:Destroy()
+	end
 end
 
 -- One sound that starts now or not at all.
@@ -137,9 +148,7 @@ local function shoot(name: string, parent: Instance, volume: number, holder: Ins
 		end
 		return
 	end
-	while #short >= Settings.MostAtOnce do
-		short[1]:Destroy()
-	end
+	makeRoom()
 	local self = make(name, id, parent, volume, holder)
 	table.insert(short, self)
 	local sound = self.sound :: Sound
@@ -178,8 +187,8 @@ function Sounds.strike(root: BasePart, index: number)
 	end
 end
 
--- The hit has landed on somebody, at that place.
-function Sounds.impact(at: Vector3, index: number)
+-- A sound that stays where it was made.
+local function shootAt(at: Vector3, name: string, volume: number)
 	if not isHeard(at) or Settings.FileId == 0 then
 		return
 	end
@@ -187,8 +196,36 @@ function Sounds.impact(at: Vector3, index: number)
 	spot.Name = "TransformationImpact"
 	spot.Position = at
 	spot.Parent = Workspace.Terrain
+	shoot(name, spot, volume, spot)
+end
+
+-- The hit has landed on somebody, at that place.
+function Sounds.impact(at: Vector3, index: number)
 	local last = #Settings.Blows
-	shoot(Settings.Blows[math.clamp(index, 1, last)], spot, if index >= last then Volumes.LastBlow else Volumes.Blow, spot)
+	shootAt(at, Settings.Blows[math.clamp(index, 1, last)], if index >= last then Volumes.LastBlow else Volumes.Blow)
+end
+
+-- A special attack, `age` seconds after its start: the arm that sinks, the spring, the flight and the swing are one clip. Whoever
+-- interrupts it takes the sound down with Fade, then Destroy. nil when there is nothing to hear.
+function Sounds.attack(root: BasePart, id: string, age: number): Playing?
+	local names = Settings.Attacks[id]
+	if not names or not isHeard(root.Position) then
+		return nil
+	end
+	local self = follow(names.Body, names.Body, root, math.max(age, 0), Volumes.Attack)
+	if self and self.sound then
+		makeRoom()
+		table.insert(short, self)
+	end
+	return self
+end
+
+-- A special attack has landed at that place: on somebody, or on a wall.
+function Sounds.attackImpact(at: Vector3, id: string, isHit: boolean)
+	local names = Settings.Attacks[id]
+	if names then
+		shootAt(at, if isHit then names.Blow else names.Wall, if isHit then Volumes.AttackBlow else Volumes.AttackWall)
+	end
 end
 
 -- One sound ------------------------------------------------------------------------------------------------------------------

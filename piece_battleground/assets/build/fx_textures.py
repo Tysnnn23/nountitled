@@ -184,7 +184,64 @@ def tones():
     u = (np.arange(256 * S) + .5) / 256 / S; c = np.where(u[:, None] < .2, DEEP, np.where(u[:, None] < .44, SHADE, np.where(u[:, None] < .62, BODY, WHITE))); return finish(np.broadcast_to(c, (32 * S, 256 * S, 3)).copy(), np.ones((32 * S, 256 * S)))
 
 
-SETS = {"Tones": tones, "Smoke": lambda: sheet(smoke), "Dust": lambda: sheet(dust), "DustB": lambda: sheet(lambda t, c: dust(t, c, 1)), "CurlR": lambda: sheet(curl), "RibbonA": lambda: ribbon(0), "RibbonB": lambda: ribbon(1), "Whip": lambda: ribbon(2), "Trunk": trunk, "Wind": wind, "Glow": soft, "Ink": ink, "Ember": ember, "Crack": crack, "CrackStrip": crackstrip, "Shock": shock, "Flash": flash, "White": lambda: np.ones((64, 64, 4))}
+# ------------------------------------------------------------------ the special attack: flat colours, hard edges
+def frames(draw, cell=512):
+    """Four drawn pictures, left to right then down."""
+    f = [draw(i, cell) for i in range(4)]; return np.concatenate([np.concatenate(f[:2], 1), np.concatenate(f[2:], 1)], 0)
+
+
+def needle(x, y, angle, near, far, width, lean=0., bend=0.):
+    """One sharp blade that leaves the centre: wide at its foot, a point at its end. lean: the foot moves along the circle; bend: half way, as broken."""
+    a, b = angle + lean, angle; mid = (near + far) / 2; c = (a + b) / 2 + bend / max(mid, .1)
+    p = np.array([(np.cos(a) * near, np.sin(a) * near), (np.cos(c) * mid, np.sin(c) * mid), (np.cos(b) * far, np.sin(b) * far)]); return stroke(x, y, p, lambda u: width * (1 - u) + .0015)
+
+
+def spikes(k, size):
+    """White star with many points and an open middle: bundles of blades, sharp at both ends, that shoot out, come loose, then end as thin shreds further away."""
+    n = size * S; x, y = coords(n, n); px = 2 / size; rng = np.random.default_rng(17); f = np.full(x.shape, -9., np.float32); near, far, thick, belly = [(.2, .84, .95, .36), (.27, .97, 1., .32), (.43, .99, .6, .4), (.64, .99, .3, .5)][k]; bundles = 9
+    for i in range(bundles):
+        middle = (i + rng.uniform(-.2, .2)) / bundles * TAU; reach = rng.uniform(.66, 1); count = int(rng.integers(4, 7)); wide = rng.uniform(.36, .52)
+        for j in range(count):
+            q = (j + .5) / count * 2 - 1; long = reach * (1 - .4 * abs(q) ** 1.4) * rng.uniform(.7, 1.02); w = rng.uniform(.045, .075) * thick; start = near + rng.uniform(0, .13); bend = rng.uniform(-.05, .05) * (k > 1); gone = rng.random() < (0, 0, .15, .42)[k]; end = max(near + (far - near) * long, start + .1); t = middle + q * wide * .62
+            p = np.array([(np.cos(t - q * .1) * start, np.sin(t - q * .1) * start), (np.cos(t + bend) * (start + end) / 2, np.sin(t + bend) * (start + end) / 2), (np.cos(t) * end, np.sin(t) * end)])
+            if not gone: f = np.maximum(f, stroke(x, y, curve(p, 40) if k < 2 else p, lambda u: w * np.where(u < belly, u / belly, (1 - u) / (1 - belly)) + .0012))
+    a = edge(f, px); r = np.hypot(x, y); rgb = mix(np.ones(x.shape + (3,)), SHADE, a * step(near + .2, near + .02, r) * .6); g = glow(a, 7) * .3
+    return finish(mix(rgb, WHITE, 1 - a), np.maximum(a, g) * np.clip((1 - np.maximum(np.abs(x), np.abs(y))) / .015, 0, 1))
+
+
+def nova(k, size):
+    """White star that bursts behind him: a jagged band all around, broken inside, with long uneven points; it widens, thins and breaks."""
+    n = size * S; x, y = coords(n, n); px = 2 / size; rng = np.random.default_rng(29); near, far, hole, thick = [(.18, .82, .17, .9), (.34, .97, .36, 1.), (.5, .99, .56, .8), (.62, .99, .7, .62)][k]; f = np.full(x.shape, -9., np.float32); inner = np.full(x.shape, -9., np.float32); m = 31
+    for i in range(m):
+        a = (i + rng.uniform(-.35, .35)) / m * TAU; long = rng.choice([rng.uniform(.3, .46), rng.uniform(.55, .74), 1.], p=[.56, .26, .18]); w = rng.uniform(.075, .115) * thick; gap = k == 3 and np.sin(a * 5 + 1) > .35; t = rng.uniform(-.1, .1); deep = rng.uniform(.02, .17)
+        if not gap: f = np.maximum(f, needle(x, y, a, near - .03, near + (far - near) * long, w, t))
+        inner = np.maximum(inner, needle(x, y, a + .1, hole * .5, hole + deep, .085, t))
+    f = np.minimum(f, -np.maximum(inner, blob(x, y, 0, 0, hole * .93))); a = edge(f, px); r = np.hypot(x, y); rgb = mix(np.ones(x.shape + (3,)), SHADE, a * step(hole + .12, hole - .02, r) * .6); g = glow(a, 8) * .3
+    return finish(mix(rgb, WHITE, 1 - a), np.maximum(a, g) * np.clip((1 - np.maximum(np.abs(x), np.abs(y))) / .015, 0, 1))
+
+
+def shard():
+    """Splinter thrown out: a long blade with one broken side and two chips. The top leads. Drawn white: it takes the colour of its kind."""
+    from PIL import ImageDraw
+    n = 256 * S; im = Image.new("L", (n, n)); d = ImageDraw.Draw(im); to = lambda pts: [((a + 1) / 2 * n, (1 - b) / 2 * n) for a, b in pts]
+    for pts in ([(.08, .97), (.24, -.12), (.14, -.2), (.2, -.56), (.02, -.36), (-.12, -.96), (-.19, -.3), (-.08, -.16), (-.16, .1)], [(-.3, .52), (-.24, .1), (-.38, -.2)], [(.36, .2), (.43, -.14), (.35, -.4)]): d.polygon(to(pts), fill=255)
+    a = np.asarray(im, np.float32) / 255; return finish(np.ones(a.shape + (3,)), a)
+
+
+def fold():
+    """Skin of a fold of the arm. Upper half: across = around the arm, down = over the fold: black, crimson where it meets the next one, pink glints with
+    a crimson edge, a grey sheen on the back. Lower half: the crimson of its contour."""
+    w, h = 512, 256; n, m = w * S, h * S; yy, xx = np.mgrid[0:m, 0:n].astype(np.float32) + .5; u, v = xx / n, yy / m * 2; black, red, hot, pink, grey = [np.array(c) / 255 for c in ((21, 15, 20), (150, 16, 46), (226, 30, 76), (246, 214, 222), (74, 66, 84))]
+    rgb = np.broadcast_to(black, (m, n, 3)).copy(); near = lambda c: np.abs((u - c + .5) % 1 - .5)
+    for c in (.08, .41, .74): rgb = mix(rgb, grey, np.clip(1 - np.hypot(near(c) / .1, (v - .5) / .2), 0, 1) ** 1.3 * .75)
+    line = .05 + .03 * np.sin(u * TAU * 2 + .6) + .02 * np.sin(u * TAU * 5); rgb = mix(rgb, red, np.clip((np.maximum(line - np.abs(v - .2), line * .7 - np.abs(v - .8))) / .012 + .5, 0, 1))
+    for c, r in ((.17, .03), (.5, .024), (.83, .028)):
+        d = np.hypot(near(c) / r, (v - .36) / .075); rgb = mix(rgb, hot, np.clip((1.5 - d) * 8, 0, 1)); rgb = mix(rgb, pink, np.clip((.92 - d) * 8, 0, 1)); e = np.hypot(near(c + .05) / (r * .34), (v - .38) / .04); rgb = mix(rgb, pink, np.clip((1 - e) * 6, 0, 1))
+    return finish(mix(rgb, hot, (v > 1).astype(float)), np.ones((m, n)))
+
+
+SETS = {"Tones": tones, "Smoke": lambda: sheet(smoke), "Dust": lambda: sheet(dust), "DustB": lambda: sheet(lambda t, c: dust(t, c, 1)), "CurlR": lambda: sheet(curl), "RibbonA": lambda: ribbon(0), "RibbonB": lambda: ribbon(1), "Whip": lambda: ribbon(2), "Trunk": trunk, "Wind": wind, "Glow": soft, "Ink": ink, "Ember": ember, "Crack": crack, "CrackStrip": crackstrip, "Shock": shock, "Flash": flash, "White": lambda: np.ones((64, 64, 4)),
+        "Spikes": lambda: frames(spikes), "Nova": lambda: frames(nova), "Shard": shard, "Fold": fold}
 if __name__ == "__main__":
     out = sys.argv[1]; os.makedirs(out, exist_ok=True)
     for name in sys.argv[2:] or SETS:

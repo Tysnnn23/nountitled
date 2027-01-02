@@ -35,6 +35,8 @@ local lastRequest: { [Player]: number } = {}
 
 -- Sends a short French text to one player. Set by Main.
 TransformationService.notify = function(_player: Player, _text: string) end
+-- Called after each change of state, whatever the reason. Set by Main.
+TransformationService.changed = function(_player: Player, _state: State) end
 
 local function publish(player: Player, state: State, start: number?)
 	if start then
@@ -44,6 +46,7 @@ local function publish(player: Player, state: State, start: number?)
 	if state == "Normal" then
 		player:SetAttribute(Config.Attributes.Start, nil)
 	end
+	TransformationService.changed(player, state)
 end
 
 -- Aura ---------------------------------------------------------------------------------------------------------------

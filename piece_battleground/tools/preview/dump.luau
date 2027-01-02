@@ -1,6 +1,8 @@
 -- Plays the real Rig.luau and Poses.luau outside Roblox and writes the place of every bone for each frame.
 --   lune run tools/preview/dump.luau <scene> <out.json> [fps] [import]
--- scene:  transformation | avatar (0 to 1 s) | idle | walk | run | strafe | back | jump | strikes | strikes_run | stance (the model as it was built, then the pose Poses.Stance) | all        import: plain | turned (what the importer could do to the model)
+-- scene:  transformation | avatar (0 to 1 s) | idle | walk | run | strafe | back | jump | strikes | strikes_run
+--         kong_gun (from the idle) | kong_gun_run | kong_gun_hit (after the first hit) | kong_gun_stop (interrupted at the blow)
+--         stance (the model as it was built, then the pose Poses.Stance) | all        import: plain | turned (what the importer could do to the model)
 local fs = require("@lune/fs")
 local serde = require("@lune/serde")
 local process = require("@lune/process")
@@ -33,16 +35,21 @@ assert(rig, table.concat(mock.warnings, "\n"))
 assert(#mock.frozen(rig.model) == 0, "meshes without bones: " .. table.concat(mock.frozen(rig.model), ", "))
 
 local frames = {}
-local function write(label: string)
+local target: ((t: number) -> { [string]: { number } })? = nil -- somebody to hit: his boxes at this time of the scene
+local function write(label: string, t: number?)
 	local clear = {}
 	for _, part in rig.parts do
 		clear[part.Name] = part.Transparency
 	end
 	local g = rig:Point("Ground").Position
-	table.insert(frames, { label = label, at = { g.X, g.Y, g.Z }, bones = mock.matrices(rig.model, info), clear = clear, seen = rig.present, landed = rig.landed })
+	table.insert(frames, { label = label, at = { g.X, g.Y, g.Z }, bones = mock.matrices(rig.model, info), clear = clear, seen = rig.present, landed = rig.landed, target = if target and t then target(t) else nil })
 end
 
 local dt = 1 / fps
+local function box(c: CFrame, s: Vector3): { number } -- matrix of a cube of side 1 that becomes this part
+	local p, x, y, z = c.Position, c.XVector, c.YVector, c.ZVector
+	return { x.X * s.X, y.X * s.Y, z.X * s.Z, p.X, x.Y * s.X, y.Y * s.Y, z.Y * s.Z, p.Y, x.Z * s.X, y.Z * s.Y, z.Z * s.Z, p.Z }
+end
 -- the first second is played by the avatar: a body of simple boxes
 local function avatar(stop: number)
 	local player, parts = mock.avatar("Motor6D", root.CFrame)
@@ -52,9 +59,7 @@ local function avatar(stop: number)
 		mock.run.PreSimulation:Fire(dt)
 		local boxes = {}
 		for name, part in parts() do
-			local c = part.CFrame
-			local p, x, y, z, s = c.Position, c.XVector, c.YVector, c.ZVector, part.Size
-			boxes[name] = { x.X * s.X, y.X * s.Y, z.X * s.Z, p.X, x.Y * s.X, y.Y * s.Y, z.Y * s.Z, p.Y, x.Z * s.X, y.Z * s.Y, z.Z * s.Z, p.Z }
+			boxes[name] = box(part.CFrame, part.Size)
 		end
 		table.insert(frames, { label = string.format("%.2f s", i * dt), at = { 0, 0, 0 }, bones = {}, clear = {}, seen = false, boxes = boxes, landed = 0 })
 	end
@@ -75,7 +80,7 @@ local function play(name: string, seconds: number, motion, skip: number?)
 		root.CFrame = CFrame.new(root.CFrame.X, 3 + (height or 0), root.CFrame.Z) + flat * dt
 		rig:Transformed(dt, { speed = flat.Magnitude, forward = -velocity.Z, right = velocity.X, vertical = velocity.Y, grounded = height == nil })
 		if t > 0 then
-			write(string.format("%s %.2f", name, t))
+			write(string.format("%s %.2f", name, t), t)
 		end
 	end
 end
@@ -114,6 +119,59 @@ local function combo(name: string, before: number, after: number, motion, skip: 
 		end
 	end
 end
+-- Kong Gun, `before` seconds after the beginning. He stops, then springs, like the real player; at the end of the dash stands somebody
+-- who is thrown by the blow.        speed: of the run that it interrupts; hit: it follows the first basic hit; stop: interrupted at this age
+local function kongGun(name: string, before: number, speed: number, hit: boolean?, stop: number?)
+	local tuning = Config.Attacks.KongGun
+	local stand, parts = mock.avatar("Motor6D", CFrame.new(0, 3, 0) * CFrame.Angles(0, math.pi, 0))
+	parts()
+	local from: number? = nil
+	target = function(t: number)
+		local u = if stop and stop < tuning.At then 0 else math.max(t - before - tuning.At, 0)
+		local away = (from or root.CFrame.Z) - tuning.Dash * (tuning.At - tuning.Launch) - tuning.Gap - tuning.Throw * u
+		local place = CFrame.new(root.CFrame.X, 3 + math.max(tuning.Lift * u - 98 * u * u, 0), away) * CFrame.Angles(math.min(u * 12, 1.4), 0, 0) * CFrame.new(0, -3, 0)
+		local boxes = {}
+		for _, part in stand:GetChildren() do
+			if part.ClassName == "MeshPart" then
+				boxes[part.Name] = box(place * part.CFrame, part.Size)
+			end
+		end
+		return boxes
+	end
+	local first, started, stopped, struck = #frames, false, false, false
+	play(name, before + tuning.Length + tuning.Settle + 0.3, function(t)
+		local age = t - before
+		if hit and not struck and age >= -Config.Strike.Hits[1].At - 0.1 then
+			struck = true
+			rig:Strike(1, 0)
+		end
+		if not started and age >= -1e-6 then
+			started = true
+			rig:Attack("KongGun", age - dt) -- the frame adds its own dt
+		end
+		if stop and not stopped and age >= stop then
+			stopped = true
+			rig:StopAttack()
+		end
+		if age < 0 or stopped then
+			return Vector3.new(0, 0, -speed)
+		elseif age < tuning.Launch then
+			local pace = speed * (1 - math.min(age / 0.18, 1))
+			from = root.CFrame.Z - pace * dt
+			return Vector3.new(0, 0, -pace)
+		elseif age < tuning.At then
+			return Vector3.new(0, 0, -tuning.Dash)
+		end
+		return Vector3.zero
+	end, 2 * PERIOD - 0.5)
+	for i = first + 1, #frames do
+		local age = (i - first) * dt - before
+		if age >= 0 then
+			frames[i].label = string.format("%s %+.3f", name, age)
+		end
+	end
+	target = nil
+end
 local scenes = {
 	stance = function()
 		local Poses = load("Poses")
@@ -138,6 +196,10 @@ local scenes = {
 	jump = function() play("jump", 1.6, jump, 1) end,
 	strikes = function() combo("strikes", 0.6, 1.2, function() return Vector3.zero end, 2 * PERIOD) end,
 	strikes_run = function() combo("strikes_run", 0.4, 0.8, function() return Vector3.new(0, 0, -16) end, 1) end,
+	kong_gun = function() kongGun("kong_gun", 0.2, 0) end,
+	kong_gun_run = function() kongGun("kong_gun_run", 0.2, 16) end,
+	kong_gun_hit = function() kongGun("kong_gun_hit", 0.5, 0, true) end,
+	kong_gun_stop = function() kongGun("kong_gun_stop", 0.1, 0, false, Config.Attacks.KongGun.At + 0.03) end,
 	all = function()
 		avatar(1)
 		transformation(1, 9)

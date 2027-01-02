@@ -17,6 +17,15 @@ local function seq(...: number): NumberSequence -- time, value, time, value...
 end
 Styles.seq = seq
 
+-- The same growth, this many studs at its end.
+function Styles.sized(size: NumberSequence, studs: number): NumberSequence
+	local keys, last = {}, size.Keypoints[#size.Keypoints].Value
+	for i, key in size.Keypoints do
+		keys[i] = NumberSequenceKeypoint.new(key.Time, key.Value / last * studs)
+	end
+	return NumberSequence.new(keys)
+end
+
 -- Picture: name of the image; Color: name of a colour of Config.Effects.Colors; Share: how many of them at quality 1, 2 and 3.
 -- The drawn sheets break up by themselves, so they barely fade; Plain holds what changes when the image is a built-in one.
 local SHEET = seq(0, 0, 0.85, 0.05, 1, 0.6)
@@ -67,5 +76,20 @@ Styles.Heart = style({ Picture = "Flash", Share = { 1, 1, 1 }, Lifetime = Number
 Styles.Warmth = style({ Picture = "Glow", Share = { 1, 1, 1 }, Lifetime = NumberRange.new(0.34), Size = seq(0, 7, 0.3, 11, 1, 13), Speed = NumberRange.new(0), LightEmission = 0.9, LightInfluence = 0, Brightness = 1.8, Color = "Warm", Transparency = seq(0, 0.1, 0.4, 0.3, 1, 1), ZOffset = -2 })
 Styles.Ray = style({ Picture = "Whip", Share = { 0.5, 0.75, 1 }, Lifetime = NumberRange.new(0.14, 0.24), Size = seq(0, 2, 0.3, 4.6, 1, 2), Speed = NumberRange.new(20, 38), SpreadAngle = AROUND, Drag = 5, Orientation = Orientation.VelocityParallel, Rotation = NumberRange.new(-90), LightEmission = 0.4, LightInfluence = 0, Brightness = 1.8, Transparency = seq(0, 0, 0.7, 0.1, 1, 1), ZOffset = -0.5 })
 Styles.Fleck = style({ Picture = "Ink", Lifetime = NumberRange.new(0.2, 0.34), Size = seq(0, 0.5, 0.2, 1.1, 1, 0), Speed = NumberRange.new(14, 26), SpreadAngle = AROUND, Acceleration = Vector3.new(0, -20, 0), Drag = 3, Orientation = Orientation.VelocityParallel, Rotation = NumberRange.new(90), Transparency = NumberSequence.new(0), ZOffset = 0.5 }, DARK)
+
+-- The special attack. Drawn stars with an open middle: the fighter stays whole inside them, and they are behind him anyway. Sizes come from Config.
+Styles.Nova = style({ Picture = "Nova", Share = { 1, 1, 1 }, Lifetime = NumberRange.new(0.2), Size = seq(0, 17, 0.3, 19, 1, 20), Speed = NumberRange.new(0), Rotation = NumberRange.new(0, 360), LightEmission = 0.4, LightInfluence = 0, Brightness = 2, Transparency = seq(0, 0, 0.9, 0, 1, 1), ZOffset = -4, LockedToPart = true })
+Styles.Spikes = style({ Picture = "Spikes", Lifetime = NumberRange.new(0.25), ZOffset = -3.5 }, Styles.Nova)
+Styles.Spring = style({ Lifetime = NumberRange.new(0.17), Size = seq(0, 5, 0.3, 10, 1, 12), Rotation = NumberRange.new(-20, 20), ZOffset = -2, LockedToPart = false }, Styles.Nova) -- where he was when he springs
+Styles.Contact = style({ Lifetime = NumberRange.new(0.3), ZOffset = -2, LockedToPart = false }, Styles.Spikes)
+Styles.Clash = style({ Lifetime = NumberRange.new(0.08), Size = seq(0, 4, 0.5, 7, 1, 7.5), ZOffset = 1.5, LockedToPart = false }, Styles.Nova) -- the only one in front of the enemy
+Styles.Halo = style({ Picture = "Glow", Share = { 1, 1, 1 }, Lifetime = NumberRange.new(0.45), Size = seq(0, 7, 0.3, 14, 1, 20), Speed = NumberRange.new(70), SpreadAngle = Vector2.new(0, 0), LightEmission = 0.7, LightInfluence = 0, Brightness = 1.8, Transparency = seq(0, 0.25, 0.5, 0.35, 1, 1), ZOffset = -4 }) -- white heart of the rays, goes away with the enemy
+-- Sharp splinters: black and gold at the start, black and crimson at the blow.
+Styles.Splinter = style({ Picture = "Shard", Share = { 0.5, 0.75, 1 }, Lifetime = NumberRange.new(0.16, 0.3), Size = seq(0, 0.8, 0.25, 3, 1, 0.6), Speed = NumberRange.new(26, 52), SpreadAngle = AROUND, Drag = 5, Orientation = Orientation.VelocityParallel, Rotation = NumberRange.new(-90), Transparency = NumberSequence.new(0), ZOffset = -0.6 }, DARK)
+Styles.Sliver = style({ Color = "Crimson", LightEmission = 0.2, LightInfluence = 0, Brightness = 1.6, Lifetime = NumberRange.new(0.14, 0.26), Size = seq(0, 0.6, 0.25, 2.3, 1, 0.4), ZOffset = -0.4 }, Styles.Splinter)
+-- Drawn to the fist while the arm sinks: they reach it at the end of their life.
+Styles.Pull = style({ Picture = "Shard", Share = { 0.4, 0.7, 1 }, Lifetime = NumberRange.new(0.2), Size = seq(0, 0.2, 0.4, 1, 1, 0.25), Speed = NumberRange.new(15, 24), SpreadAngle = Vector2.new(17, 17), Orientation = Orientation.VelocityParallel, Rotation = NumberRange.new(-90), Transparency = NumberSequence.new(0), ZOffset = 0.2 }, DARK)
+Styles.PullRed = style({ Color = "Crimson", LightEmission = 0.3, LightInfluence = 0, Brightness = 1.8 }, Styles.Pull)
+Styles.Grit = style({ Picture = "Dust", Share = { 0.4, 0.7, 1 }, Lifetime = NumberRange.new(0.5, 0.95), Size = seq(0, 1.6, 0.3, 4, 1, 5.4), Speed = NumberRange.new(8, 20), SpreadAngle = Vector2.new(70, 70), Acceleration = Vector3.new(0, 1, 0), Drag = 4, Transparency = seq(0, 0.2, 0.5, 0.4, 1, 0.95) }, DUST) -- torn off a wall
 
 return Styles

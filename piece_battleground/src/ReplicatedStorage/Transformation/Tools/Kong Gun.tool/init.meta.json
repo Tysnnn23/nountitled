@@ -1,0 +1,8 @@
+{
+	"properties": {
+		"RequiresHandle": false,
+		"CanBeDropped": false,
+		"ManualActivationOnly": false,
+		"ToolTip": "Kong Gun : choisis-le et le coup part aussitôt, droit devant toi"
+	}
+}

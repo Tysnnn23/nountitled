@@ -18,6 +18,7 @@ local DRAWN: { [string]: Vector3 } = { -- studs, upright (Y up), from fx_meshes.
 	PuffB = Vector3.new(8.53, 7.62, 8.96),
 	RockA = Vector3.new(1.48, 1.12, 1.14),
 	RockB = Vector3.new(1.55, 1.18, 1.28),
+	Fold = Vector3.new(2.76, 0.79, 2.67), -- thick ring of the arm that sinks into itself, its crimson contour included
 }
 local PLAIN: { [string]: Enum.PartType } = { PuffA = Enum.PartType.Ball, PuffB = Enum.PartType.Ball, RockA = Enum.PartType.Wedge, RockB = Enum.PartType.Block }
 local UPRIGHT = CFrame.Angles(-math.pi / 2, 0, 0) -- a mesh that lies with Z up
@@ -37,7 +38,7 @@ local function misfit(size: Vector3, drawn: Vector3): number
 	return (a - b).Magnitude
 end
 
--- keepPicture: the flat tones of the smoke shapes; the others take their colour from the part.
+-- keepPicture: the flat tones of the smoke shapes, the skin of the folds; the others take their colour from the part.
 function Meshes.make(name: string, parent: Instance, keepPicture: boolean): Shape?
 	local drawn = DRAWN[name]
 	local mesh = source(name)
@@ -67,6 +68,12 @@ function Meshes.make(name: string, parent: Instance, keepPicture: boolean): Shap
 	part.Transparency = 1
 	part.Parent = parent
 	return { part = part, size = drawn, turn = if isTurned then UPRIGHT else CFrame.identity, isTurned = isTurned }
+end
+
+-- A place whose Y goes along this direction, a unit: a ring across a way, a mark on a wall. turn: around it, in radians.
+function Meshes.across(at: Vector3, axis: Vector3, turn: number): CFrame
+	local x = axis:Cross(if math.abs(axis.Y) < 0.95 then Vector3.yAxis else Vector3.zAxis).Unit
+	return CFrame.fromMatrix(at, x, axis, x:Cross(axis)) * CFrame.Angles(0, turn, 0)
 end
 
 -- scale: times the drawn size, along the upright axes of the shape.

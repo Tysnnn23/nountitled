@@ -1,9 +1,12 @@
 -- Plays a film outside Roblox as the local player sees it, and writes every frame and every sound (see film.sh).
---   lune run tools/preview_film/dump.luau <out.json> <transformation|demo> [fps] [from] [to]
--- The real Controller, View, CameraRig, Input, Lunge, Motion, Sounds, Rig, AvatarPose and Fx run together, in their real order.
+--   lune run tools/preview_film/dump.luau <out.json> <transformation|demo|kong> [fps] [from] [to]
+-- The real Controller, View, CameraRig, Input, Lunge, Dash, Motion, Sounds, Rig, AvatarPose and Fx run together, in their real order.
 -- Three mocks carry them: the client (tests/client_mock), the body (tools/preview/mock) and the effects (tests/fx_mock).
 -- What Roblox and the server would do is done here in a simple way: a humanoid that walks and jumps, a server that answers the
 -- clicks with the rules of Config.Strike, and dolls that are locked, pushed and thrown.
+-- A story made of takes ("kong") is one single game from which pieces are shown; between two of them everybody goes back to his place, unseen.
+-- There, the real StrikeService, AttackService, Attacks/KongGun, Blows and DamageService answer, and the attack is chosen with the real tool of the
+-- inventory bar. The dolls are moved by this file, from the speed and the time that the server gives (Throw, Lift, RagdollTime of Config).
 -- Variables: YAW, PITCH, ZOOM (the player's own camera in the transformation), QUALITY (1 to 3), SEED, PING (seconds, both ways).
 local fs = require("@lune/fs")
 local process = require("@lune/process")
@@ -34,16 +37,22 @@ local contour = fighter:FindFirstChild("Ink_Limbs") -- the effects light it up
 contour.Color, contour.Material = roblox.Color3.fromRGB(22, 13, 16), roblox.Enum.Material.SmoothPlastic
 local avatar, avatarParts = Body.avatar("Motor6D", CFrame.new(0, FEET, 0))
 local stand = Body.character(CFrame.new(0, FEET, 0)) -- what the body follows
-local world = Effects.world({ seed = setting("SEED", 5) })
+local wall = { z = -1e6, half = 0, top = 0, color = roblox.Color3.fromRGB(168, 140, 118) } -- faces +Z
+for key, value in story.wall or {} do
+	wall[key] = value
+end
+local world = Effects.world({ seed = setting("SEED", 5), wall = wall })
 world.import(false)
 rawset(world.workspace.Terrain, "GetMaterialColor", function()
 	return roblox.Color3.fromRGB(214, 196, 150) -- sand
 end)
 
 local client, body
+local lens = nil -- { CFrame, FieldOfView }: films from somewhere else than the eyes of the player, who keeps his own camera
 local function look() -- the camera of this instant, for the effects and for the body, which moves less often when it is far
-	world.camera.CFrame, world.camera.FieldOfView = client.camera.CFrame, client.camera.FieldOfView
-	Body.workspace.CurrentCamera.CFrame = client.camera.CFrame
+	local eye = lens or client.camera
+	world.camera.CFrame, world.camera.FieldOfView = eye.CFrame, eye.FieldOfView
+	Body.workspace.CurrentCamera.CFrame = eye.CFrame
 end
 client = Client.client({
 	AvatarPose = { new = function()
@@ -86,12 +95,12 @@ Client.Instance.new = function(class: string)
 	return item
 end
 local function listen() -- once per step
-	table.insert(ears, { client.camera.CFrame:GetComponents() })
+	table.insert(ears, { (lens or client.camera).CFrame:GetComponents() })
 	for i = #made, 1, -1 do
 		local item = made[i]
 		if item.Playing then
 			local region = item.PlaybackRegion
-			table.insert(sounds, { item = item, name = item.Name, start = now, region = { region.Min, region.Max }, speed = item.PlaybackSpeed,
+			table.insert(sounds, { item = item, name = item.Name, start = now, index = #ears - 1, region = { region.Min, region.Max }, speed = item.PlaybackSpeed,
 				near = item.RollOffMinDistance, far = item.RollOffMaxDistance, volumes = {}, places = {} })
 			table.remove(made, i)
 		end
@@ -154,6 +163,9 @@ local function addDoll(at: Vector3, out_: Vector3)
 	table.insert(dolls, doll)
 	return doll
 end
+local function place(doll, at: Vector3, out_: Vector3) -- on his feet
+	doll.at, doll.out, doll.speed, doll.tilt, doll.swing, doll.isThrown, doll.down = at, out_, Vector3.zero, 0, 0, false, 0
+end
 local function throw(doll, out_: Vector3, flat: number, lift: number, seconds: number)
 	doll.out, doll.isThrown, doll.down = out_, true, seconds
 	doll.speed = out_ * flat + Vector3.new(0, lift, 0)
@@ -193,6 +205,17 @@ local function passWave(t: number)
 			table.remove(waiting, i)
 		end
 	end
+end
+
+-- A story in takes: one doll, put in front of him before each one.
+local target = nil
+if story.takes then
+	target = addDoll(story.takes[1].spot, way(0))
+	target.life = Client.make("Humanoid", "Humanoid", target.model)
+	Client.extend(target.life, { TakeDamage = function(_, amount: number)
+		target.life.Health -= amount
+		target.swing = 6
+	end })
 end
 
 -- The demo: they stand where he will be when he starts to hit, which is found by walking there once without anybody looking.
@@ -280,6 +303,115 @@ local function serve()
 	end
 end
 
+-- The real server, for a story in takes -------------------------------------------------------------------------------------------
+local started = {} -- the attacks that it granted: when
+local stepServer, takeTool
+if story.takes then
+	-- The world that it asks: one doll and one wall.
+	local function meets(from: Vector3, direction: Vector3, length: number, radius: number): number?
+		local facing = -direction.Z
+		if facing <= 1e-3 or from.Z <= wall.z then
+			return nil
+		end
+		local distance = (from.Z - wall.z - radius) / facing
+		local at = from + direction * distance
+		return if distance <= length and math.abs(at.X) < wall.half + radius and at.Y < wall.top + radius then math.max(distance, 0) else nil
+	end
+	client.walls = meets
+	local function against(from: Vector3, way_: Vector3)
+		local distance = meets(from, way_.Unit, way_.Magnitude, 0)
+		return if distance then { Distance = distance, Position = from + way_.Unit * distance, Normal = Vector3.zAxis } else nil
+	end
+	local ground = client.workspace.Raycast
+	Client.extend(client.workspace, {
+		Raycast = function(self, from: Vector3, way_: Vector3, params)
+			if way_.X == 0 and way_.Z == 0 then
+				return ground(self, from, way_, params)
+			end
+			return against(from, way_)
+		end,
+		Blockcast = function(_, from, _, way_: Vector3)
+			return against(from.Position, way_)
+		end,
+		GetPartBoundsInBox = function(_, frame, size: Vector3, params)
+			local at = frame:PointToObjectSpace(target.at)
+			local isIn = params ~= nil and math.abs(at.X) < size.X / 2 + 1 and math.abs(at.Y) < size.Y / 2 + FEET and math.abs(at.Z) < size.Z / 2 + 0.5
+			return if isIn then { target.middle } else {} -- without rules, the client looks for a ladder
+		end,
+	})
+	local tags = client.game:GetService("CollectionService")
+	Client.extend(tags, { HasTag = function(_, model)
+		return table.find(client.tagged, model) ~= nil
+	end })
+	local load_ = client.serve({
+		CombatState = {
+			canAct = function()
+				return true
+			end,
+			isRagdolled = function()
+				return target.isThrown
+			end,
+			immobilize = function() -- he stays where he is
+				return true
+			end,
+			release = function() end,
+			ragdoll = function(_, seconds: number, velocity: Vector3)
+				local flat = velocity * FLAT
+				throw(target, flat.Unit, flat.Magnitude, velocity.Y, seconds)
+				return true
+			end,
+		},
+		GaugeService = { onHit = function() end },
+		TransformationService = { state = function()
+			return player:GetAttribute(Config.Attributes.State)
+		end },
+	}, client.game:GetService("Players"))
+	local Strikes, Attacks, Blows = load_("StrikeService"), load_("AttackService"), load_("Blows")
+	Strikes.tell = function(_, ...)
+		local message = { ... }
+		post(function()
+			Client.fire(client.shared.Remotes.Impact, "OnClientEvent", unpack(message))
+		end)
+	end
+	Attacks.tell = function(_, attacker: number, id: string, where: Vector3, way_: Vector3, model)
+		print(string.format("blow  %7.3f s  %s at %.1f %.1f %.1f, %.1f studs ahead of him", now, if model then "enemy" else "wall", where.X, where.Y, where.Z, root.Position.Z - where.Z))
+		post(function()
+			Client.fire(client.shared.Remotes.AttackImpact, "OnClientEvent", attacker, id, where, way_, model)
+		end)
+	end
+	character:GetAttributeChangedSignal(Config.Attributes.AttackStart):Connect(function()
+		if character:GetAttribute(Config.Attributes.AttackStart) then
+			table.insert(started, now)
+		end
+	end)
+	function stepServer()
+		while client.requests[read + 1] do
+			read += 1
+			local request = client.requests[read]
+			post(function()
+				if request[1] == "Strike" then
+					Strikes.onRequest(player)
+				else
+					assert(request[1] == "Attack", "unexpected request")
+					Attacks.onRequest(player, request[2])
+				end
+			end)
+		end
+		for _, service in { Strikes, Attacks, Blows } do
+			service.step(client.now)
+		end
+		for i = #mail, 1, -1 do
+			if mail[i].at <= client.now then
+				table.remove(mail, i).what()
+			end
+		end
+	end
+	takeTool = function()
+		local tool = client.player.Backpack:FindFirstChild(Config.Attacks.KongGun.Name) or client.give(Config.Attacks.KongGun.Name)
+		client.choose(tool)
+	end
+end
+
 -- Frames ------------------------------------------------------------------------------------------------------------------
 local function rows(c, size) -- 12 numbers, 3 rows
 	local p, x, y, z, s = c.Position, c.XVector, c.YVector, c.ZVector, size or Vector3.one
@@ -297,7 +429,8 @@ local frames = {}
 local function write(t: number)
 	local frame = world.dump()
 	frame.label = string.format("%.2f", t)
-	frame.camera, frame.fov = { client.camera.CFrame:GetComponents() }, client.camera.FieldOfView
+	local eye = lens or client.camera
+	frame.camera, frame.fov = { eye.CFrame:GetComponents() }, eye.FieldOfView
 	frame.bones, frame.clear, frame.seen, frame.at = {}, {}, false, { root.Position.X, 0, root.Position.Z }
 	if body then
 		frame.bones, frame.seen = Body.matrices(body.model, info), body.present
@@ -327,12 +460,40 @@ local function write(t: number)
 end
 
 -- The film ------------------------------------------------------------------------------------------------------------------
-local steps = math.ceil(60 / fps) -- the game runs at 60 frames per second or more, whatever the film shows
-local dt = 1 / (fps * steps)
-local first = -math.ceil(story.before / dt)
-now = first * dt
+-- Every step of the game: its moment, how long it lasts, and the moment of the film when it is one of its pictures. The game runs at
+-- 60 frames per second or more, whatever the film shows.
+local plan, cuts = {}, {} -- cuts: moment of the film, from and to in the game, pace
+if story.takes then
+	local moment, film = 0, 0
+	local function go(seconds: number, count: number, each: ((number) -> number?)?)
+		for i = 0, count - 1 do
+			table.insert(plan, { at = moment + seconds * i / count, dt = seconds / count, film = each and each(i) })
+		end
+		moment += seconds
+	end
+	for _, take in story.takes do
+		local hidden = take.start + take.from - moment
+		go(hidden, math.round(hidden * 60))
+		local pictures = math.round((take.to - take.from) / take.pace * fps)
+		local steps = math.max(math.ceil(60 * take.pace / fps - 1e-6), 1)
+		table.insert(cuts, { film = film, from = moment, to = moment + pictures / fps * take.pace, pace = take.pace })
+		local first = film
+		go(pictures / fps * take.pace, pictures * steps, function(i)
+			return if i % steps == 0 then first + i / steps / fps else nil
+		end)
+		film += pictures / fps
+	end
+else
+	local steps = math.ceil(60 / fps)
+	local dt = 1 / (fps * steps)
+	for i = -math.ceil(story.before / dt), math.floor(to * fps + 0.5) * steps - steps do
+		table.insert(plan, { at = i * dt, dt = dt, film = if i >= 0 and i % steps == 0 then i * dt else nil })
+	end
+	cuts[1] = { film = from, from = from, to = to, pace = 1 }
+end
+now = plan[1].at
 if story.age > 0 then
-	player:SetAttribute(Config.Attributes.Start, client.now + dt - story.age)
+	player:SetAttribute(Config.Attributes.Start, client.now + plan[1].dt - story.age)
 	player:SetAttribute(Config.Attributes.State, "Transformed")
 end
 ownCamera(now)
@@ -346,14 +507,32 @@ client.run.PreSimulation:Connect(function(step) -- the physics, after everything
 	root.CFrame, root.AssemblyLinearVelocity = at.frame, at.velocity
 end)
 local button
-for i = first, math.floor(to * fps + 0.5) * steps - steps do
-	now = i * dt
+local nextTake, hasPicked, filming = 1, false, nil
+for _, step in plan do
+	now = step.at
+	local dt = step.dt
+	if step.film and step.film >= to - 1e-6 then
+		break
+	end
 	local age = story.age + now
-	if story.age == 0 and i == 0 then
+	if story.age == 0 and math.abs(now) < 1e-9 then
 		player:SetAttribute(Config.Attributes.Start, client.now + dt)
 		player:SetAttribute(Config.Attributes.State, "Transforming")
 	elseif age >= Timeline.DURATION then
 		player:SetAttribute(Config.Attributes.State, "Transformed")
+	end
+	local take = story.takes and story.takes[nextTake]
+	if take and now >= take.start + take.from - story.settle then -- unseen: everybody at his place, then time to calm down
+		nextTake += 1
+		root.CFrame, root.AssemblyLinearVelocity = CFrame.new(take.place), Vector3.zero
+		place(target, take.spot, way(0))
+		target.life.Health = 100
+		filming = take
+	end
+	lens = nil
+	if filming and filming.camera then
+		local eye, focus, fov = filming.camera(now - filming.start)
+		lens = { CFrame = CFrame.lookAt(eye, focus), FieldOfView = fov }
 	end
 	local hands = story.hands(now)
 	humanoid.MoveDirection = way(hands.heading) * hands.speed / humanoid.WalkSpeed
@@ -366,6 +545,10 @@ for i = first, math.floor(to * fps + 0.5) * steps - steps do
 		client.release(button)
 		button = nil
 	end
+	if hands.picks and not hasPicked then
+		takeTool()
+	end
+	hasPicked = hands.picks == true
 	ownCamera(now)
 	stand.HumanoidRootPart.CFrame = root.CFrame
 	world.root.CFrame, world.root.AssemblyLinearVelocity = root.CFrame, root.AssemblyLinearVelocity
@@ -374,15 +557,23 @@ for i = first, math.floor(to * fps + 0.5) * steps - steps do
 	Body.run.PreSimulation:Fire(dt)
 	world.step(dt)
 	world.heartbeat(dt)
-	serve()
+	if stepServer then
+		stepServer()
+	else
+		serve()
+	end
 	passWave(now)
 	for _, doll in dolls do
 		stepDoll(doll, dt)
 	end
 	listen()
-	if i % steps == 0 and now >= from - 1e-6 then
-		write(now)
+	if step.film and step.film >= from - 1e-6 then
+		write(step.film)
 	end
+end
+for i, take in story.takes or {} do -- an attack that is refused or late would make a film that shows something else
+	local late = started[i] and started[i] - take.start
+	assert(now < take.start + 0.2 or late and math.abs(late) < 0.1, `the attack of take {i} did not start in time: {late}`)
 end
 local warnings = table.concat({ table.concat(Body.warnings, "\n"), table.concat(world.warnings, "\n"), table.concat(client.warnings, "\n") }, "\n")
 -- View.luau goes on without a part that broke: a film without its effects or its body would be a lie.
@@ -394,7 +585,14 @@ for _, sound in sounds do
 	print(string.format("sound %7.3f s  %-20s region %6.2f-%5.2f  volume %.2f  speed %.3f  %d steps", sound.start, sound.name, sound.region[1], sound.region[2], sound.volumes[1] or 0, sound.speed, #sound.volumes))
 	table.insert(heard, sound)
 end
+local times = {} -- of each step that was played, and the end of the last one
+for i = 1, #ears do
+	times[i], times[i + 1] = plan[i].at, plan[i].at + plan[i].dt
+end
 local posts = {}
+for _, post in story.posts or {} do
+	table.insert(posts, post)
+end
 for i = 1, #path, 7 do -- along his way, on both sides
 	local ahead = ((path[math.min(i + 1, #path)] - path[math.max(i - 1, 1)]) * FLAT).Unit
 	for _, side in { -1, 1 } do
@@ -408,5 +606,5 @@ for i = 1, #path, 7 do -- along his way, on both sides
 		end
 	end
 end
-fs.writeFile(out, serde.encode("json", { fps = fps, from = from, to = to, doll = shape, posts = posts, frames = frames, sound = { first = first * dt, step = dt, ears = ears, list = heard } }))
+fs.writeFile(out, serde.encode("json", { fps = fps, from = from, to = to, doll = shape, shirt = story.shirt, posts = posts, wall = if story.wall then { z = wall.z, half = wall.half, top = wall.top } else nil, frames = frames, sound = { times = times, cuts = cuts, ears = ears, list = heard } }))
 print(`{#frames} frames, {#heard} sounds`, (warnings:gsub("^%s+", "")))

@@ -36,10 +36,12 @@ for _, side in { "Left", "Right" } do
 	end
 end
 local FX = {
-	"FX_Ring", "FX_Wall", "FX_Pulse", "FX_Lens", "FX_SwirlR", "FX_SwirlL", "FX_PuffA", "FX_PuffB", "FX_RockA", "FX_RockB",
+	"FX_Ring", "FX_Wall", "FX_Pulse", "FX_Lens", "FX_SwirlR", "FX_SwirlL", "FX_PuffA", "FX_PuffB", "FX_RockA", "FX_RockB", "FX_Fold",
 	"TEX_White", "TEX_RibbonA", "TEX_RibbonB", "TEX_Smoke", "TEX_CurlR", "TEX_CurlL", "TEX_Dust", "TEX_DustB", "TEX_Trunk", "TEX_Wind", "TEX_Whip",
 	"TEX_Shock", "TEX_Crack", "TEX_CrackStrip", "TEX_Glow", "TEX_Ember", "TEX_Flash", "TEX_Ink",
+	"TEX_Spikes", "TEX_Nova", "TEX_Shard",
 }
+local FOLD = "FX_Fold" -- its contour is a shell turned inside out, as the one of the fighter: one visible side only
 local MASK = "TEX_White" -- a white image: the whole part lights itself, so the drawn colours stay flat
 
 local HEIGHT, SHOULDERS = 9.38, 3.28 -- studs, rest pose: top to bottom, and between the two shoulder bones
@@ -144,6 +146,9 @@ local function checkFx(folder: Instance): Content?
 	for _, part in meshParts(folder) do
 		neverTouched(part)
 		part.CastShadow = false
+		if part.Name == FOLD then
+			part.DoubleSided = false
+		end
 		local image = ownImage(part)
 		local look = part:FindFirstChildOfClass("SurfaceAppearance")
 		if look then -- the effects read and colour the plain texture of the part

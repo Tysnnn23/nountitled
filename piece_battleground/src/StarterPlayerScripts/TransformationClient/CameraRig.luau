@@ -3,6 +3,7 @@
 -- comes back slowly, a little after the release. The player's own camera keeps running underneath, always in its normal
 -- mode: each frame its frame is put back before the control and camera scripts run (Undo), then bent towards the shot of
 -- the moment (Update). When the weights are 0 what is shown IS the player's camera: nothing to restore, no way to stay stuck.
+-- A special attack of the local player adds a little to it: back while he gathers his strength, forward when he springs.
 -- The player attribute "CameraEffects" = false, the reduced motion setting or a headset turn the shots and shakes off.
 local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -31,6 +32,7 @@ export type Shot = {
 	tremor: number,
 }
 export type Scene = { root: BasePart, humanoid: Humanoid, t: number }
+export type Attack = { age: number, launch: number, look: { Back: number, Narrow: number, Forward: number, Wide: number, Return: number } }
 type Lift = { humanoid: Humanoid, base: Vector3, level: number }
 type Fields = {
 	player: Player,
@@ -51,6 +53,9 @@ type Fields = {
 	clock: number,
 	distance: number,
 	lift: Lift?,
+	pull: number, -- what the attack adds: studs backward
+	wide: number, -- and degrees
+	ease: number, -- seconds left to an attack that was interrupted
 }
 export type CameraRig = typeof(setmetatable({} :: Fields, CameraRig))
 
@@ -63,6 +68,9 @@ local SOFT = 0.2 -- share of a move spent to start, and to stop
 local LEAVE = 0.9 -- seconds, cancel
 local BALL = 0.45 -- radius swept to stay out of the walls
 local LIFT_START, LIFT_END = 6, 8.2
+local SPRING = 0.09 -- seconds from the strained camera of an attack to the one that follows its spring
+local EASE = 0.2 -- seconds to forget an attack that was interrupted
+local NEAR = 0.3 -- share of the distance to him that the camera may make up at most
 
 -- Curves through key points: the slope at each key never makes the value overshoot its neighbours.
 type Track = { times: { number }, values: { number }, slopes: { number } }
@@ -155,6 +163,15 @@ function CameraRig.falloff(distance: number): number
 	return 0.45 * (1 - smooth(15, 110, distance)) ^ 2
 end
 
+-- What a special attack adds to the camera of the one who makes it: studs backward and degrees, 0 and 0 in the end.
+function CameraRig.strain(attack: Attack): (number, number)
+	local age, launch, look = attack.age, attack.launch, attack.look
+	local spring = smooth(launch, launch + SPRING, age)
+	local held = smooth(0, launch * 0.9, age) * (1 - spring)
+	local freed = spring * (1 - smooth(launch + SPRING, launch + look.Return, age))
+	return look.Back * held - look.Forward * freed, look.Wide * freed - look.Narrow * held
+end
+
 local function yawOf(look: Vector3): number
 	return math.atan2(-look.X, -look.Z)
 end
@@ -223,6 +240,9 @@ function CameraRig.new(player: Player): CameraRig
 		clock = 0,
 		distance = math.huge,
 		lift = nil,
+		pull = 0,
+		wide = 0,
+		ease = 0,
 	} :: Fields, CameraRig)
 end
 
@@ -316,13 +336,38 @@ local function stepScene(self: CameraRig, dt: number, scene: Scene?, camera: Cam
 	end
 end
 
+-- The attack of the local player, as long as it runs. Interrupted, it fades from where it was.
+local function stepAttack(self: CameraRig, dt: number, attack: Attack?, camera: Camera)
+	if not isAllowed(self) or camera.CameraType == Enum.CameraType.Scriptable then
+		self.pull, self.wide, self.ease = 0, 0, 0
+	elseif attack then
+		self.pull, self.wide = CameraRig.strain(attack)
+		self.ease = EASE
+	elseif self.ease > 0 then
+		local left = math.max(self.ease - dt, 0)
+		self.pull *= left / self.ease
+		self.wide *= left / self.ease
+		self.ease = left
+	end
+end
+
+-- Studs backward that there is room for, from this frame, whose eye is `zoom` studs away from the fighter.
+local function roomFor(pull: number, frame: CFrame, zoom: number): number
+	if zoom < 1 then
+		return 0 -- first person: the eye stays in the head
+	elseif pull > 0 then
+		return math.max(World.clear(frame.Position, -frame.LookVector, pull + 0.3, BALL) - 0.3, 0)
+	end
+	return math.max(pull, -NEAR * zoom)
+end
+
 local function noise(self: CameraRig, seed: number, speed: number): number
 	return math.clamp(2 * math.noise(self.clock * speed, seed, 0.37), -1, 1)
 end
 
 -- After the camera scripts. scene: the local player's own transformation, humanoid: as long as he has the body of the
--- fighter; felt: shake coming from the other players, 0..1.
-function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: Humanoid?, t: number, felt: number)
+-- fighter; felt: shake coming from the other players, 0..1; attack: the special attack that he makes.
+function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: Humanoid?, t: number, felt: number, attack: Attack?)
 	local camera = Workspace.CurrentCamera
 	stepLift(self, dt, humanoid, t)
 	if not camera then
@@ -331,6 +376,7 @@ function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: 
 	self.clock += dt
 	self.kickAge += dt
 	stepScene(self, dt, scene, camera)
+	stepAttack(self, dt, attack, camera)
 
 	local plain, fov, focus = camera.CFrame, camera.FieldOfView, camera.Focus.Position
 	local frame, extraFov, shake = plain, 0, felt
@@ -363,6 +409,11 @@ function CameraRig.Update(self: CameraRig, dt: number, scene: Scene?, humanoid: 
 		shake = 0
 	end
 
+	if self.pull ~= 0 or self.wide ~= 0 then
+		frame *= CFrame.new(0, 0, roomFor(self.pull, frame, self.distance))
+		extraFov += self.wide
+	end
+
 	local bump = 0
 	if self.kickAge < 1 and isAllowed(self) then
 		bump = self.kick * math.exp(-8 * self.kickAge) * math.sin(21 * self.kickAge)
@@ -387,6 +438,7 @@ end
 function CameraRig.Destroy(self: CameraRig)
 	self:Undo()
 	self.scene, self.presence = nil, 0
+	self.pull, self.wide, self.ease = 0, 0, 0
 	local lift = self.lift
 	self.lift = nil
 	if lift then

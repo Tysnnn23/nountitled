@@ -111,6 +111,27 @@ Licks.Stream = { -- lines of wind along the run: X outward, Y up, Z backward. Th
 	{ picture = "Whip", width = 1.8, life = 0.34, path = { v(1.4, 0.8, 1), v(3, 0.2, 2.6), v(3, -0.6, 5), v(1.8, -0.8, 8.4) }, tint = "Azure" },
 } :: { Lick }
 
+-- The special attack (KongGun.luau). Air pulled in to the fist from outside: the place is the fist.
+Licks.Drawn = {
+	{ picture = "Wind", width = 1.5, life = 0.26, path = { v(7.5, 3, -2), v(4.6, 3.4, -1.6), v(2, 1.6, -0.8), v(0.5, 0.2, 0) } },
+	{ picture = "Wind", width = 1.3, life = 0.24, path = { v(6.4, -2.6, -2), v(4.2, -3, -1.6), v(1.8, -1.6, -0.8), v(0.4, -0.2, 0) } },
+	{ picture = "Wind", width = 1.2, life = 0.22, path = { v(1.8, 7, -2), v(2.6, 4.4, -1.6), v(1.4, 1.8, -0.8), v(0.2, 0.4, 0) } },
+	{ picture = "Whip", width = 1.6, life = 0.28, path = { v(6, 5.4, -2.4), v(2.6, 5.6, -2), v(1.9, 2.4, -1), v(0.3, 0.4, 0) } },
+} :: { Lick }
+Licks.Coil = { -- one white thread of smoke that slides around the folds: behind them for the eye, seen on both sides
+	{ picture = "Whip", width = 1.1, life = 0.3, path = { v(-3.8, -1, -0.8), v(-1.4, 1.2, -2), v(1.6, 1.3, -2), v(4, -0.2, -0.6) } },
+} :: { Lick }
+Licks.Tail = { -- smoke that streams back from his shoulders and hips: X outward, Y up, Z backward
+	{ picture = "Whip", width = 1.5, life = 0.2, path = { v(2, 1.8, -1), v(3.4, 2.8, 0.6), v(3.6, 1.8, 2.6), v(3.4, 3, 5) } },
+	{ picture = "Whip", width = 1.7, life = 0.2, path = { v(2.2, -0.2, -1), v(3.8, -0.8, 0.6), v(3.8, 0.4, 2.6), v(4.2, -0.4, 5.4) } },
+	{ picture = "Shard", width = 1, life = 0.18, path = { v(2.4, 0.8, -1), v(4.2, 0.4, 0.8), v(4, 1.6, 3), v(4.8, 1.2, 5) } },
+} :: { Lick }
+Licks.Crescent = { -- the loop that the blow leaves under him: a white sickle that faces the eye, below the knees, then a thin one. They end on
+	-- the side of his right arm: by then its fist is low on the other side
+	{ picture = "Shard", width = 4.4, life = 0.4, path = { v(-2.9, -3.4, 0.4), v(-0.8, -5, 1), v(4.6, -5.4, 1), v(5.8, -0.2, 0.4) } },
+	{ picture = "Whip", width = 2.6, life = 0.34, path = { v(-1.6, -3.9, -0.6), v(1, -5.2, -0.2), v(5.8, -4.6, 0), v(6.8, 0.8, -0.4) } },
+} :: { Lick }
+
 local smooth = function(a: number, b: number, t: number): number
 	local x = math.clamp((t - a) / (b - a), 0, 1)
 	return x * x * (3 - 2 * x)
@@ -150,13 +171,6 @@ function Licks.Busy(self: Licks): number
 	return n
 end
 
-local tints: { [string]: ColorSequence } = {}
-local function tinted(name: string): ColorSequence
-	local known = tints[name] or ColorSequence.new(Kit.colors[name])
-	tints[name] = known
-	return known
-end
-
 -- side: +1 when outward is the right of the fighter, -1 for the left. which: number of the lick, any when nil.
 -- way: see Live. false when every beam is in use.
 function Licks.Throw(self: Licks, choices: { Lick }, place: () -> Vector3, side: number, scale: number, strength: number, which: number?, way: Vector3?): boolean
@@ -171,7 +185,7 @@ function Licks.Throw(self: Licks, choices: { Lick }, place: () -> Vector3, side:
 			live.yaw = random:NextNumber(0, 2 * math.pi)
 			live.turn = -random:NextNumber(4.2, 6)
 			live.strength, live.way = strength, way
-			live.beam.Color = if lick.tint then tinted(lick.tint) else self.color
+			live.beam.Color = if lick.tint then Kit.tints[lick.tint] else self.color
 			live.beam.Texture = Textures.get(lick.picture).id
 			return true
 		end

@@ -24,9 +24,12 @@ function Breeze.new(kit: Kit.Kit): Breeze
 	return setmetatable({ kit = kit, licks = Licks.new(kit, kit:Pick(4, 7, 10)), spot = spot, torn = kit:Source(spot, "Torn"), calm = 0.4, rush = 0, side = 1, speed = 0, hold = 0 } :: Fields, Breeze)
 end
 
--- The attacker slides forward at each blow: that is not a run. seconds: without its wind.
-function Breeze.Hold(self: Breeze, seconds: number)
+-- The attacker slides forward at each blow: that is not a run. seconds: without its wind. isStill: without the lights and feathers of his waist either.
+function Breeze.Hold(self: Breeze, seconds: number, isStill: boolean?)
 	self.hold = seconds
+	if isStill then
+		self.calm = seconds
+	end
 end
 
 -- Around a blow: blue beside the arm that starts, white feathers that stay where he was.

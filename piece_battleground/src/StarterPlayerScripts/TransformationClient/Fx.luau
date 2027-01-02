@@ -1,7 +1,8 @@
 --!strict
 -- Smoke, dark energy, wind, stones and shockwave around one transformed player. Every strength comes from Timeline, so the effects,
 -- the body and the server agree on each instant. Nothing here decides anything: a player without effects plays the same game.
--- Call order: Transformation from 0 to 9 (any start), then Transformed, with Strike and Impact at any time; Revert once; Destroy at any moment.
+-- Call order: Transformation from 0 to 9 (any start), then Transformed, with Strike, Impact and the attacks at any time; Revert once; Destroy at
+-- any moment.
 -- What is only needed during the nine seconds lives in Show, made at the first call of Transformation and thrown away after the last crack;
 -- what is only needed afterwards lives in Rest, made at the first call of Transformed.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -51,6 +52,7 @@ type Fields = {
 	nextFoot: number,
 	landed: number,
 	wait: number, -- before the next lick
+	curls: number, -- 1, then down to 0 while an attack needs the place of those that float around him
 	hand: number, -- side of the bitten arm, before the swap
 	isCovered: boolean, -- the cloud of the swap is there
 	blown: number, -- seconds since the release blew the smoke away
@@ -72,6 +74,7 @@ local REVERT_HOLD = 0.75 * Config.Look.RevertTime -- closed until the body has g
 local HANDOVER = 0.9 -- seconds after the end: the ribbons of the nine seconds have given their place to the scarf
 local CURLS = 0.25 -- share of the licks in use afterwards
 local FLAT = Vector3.new(1, 0, 1)
+local MELT = 0.15 -- seconds: the curls that were there when an attack starts
 local HUSH = 0.3 -- seconds: what is left of the nine seconds fades when they are stopped
 local smooth = Timeline.smooth
 local EYE = Vector3.zero
@@ -114,6 +117,7 @@ function Fx.new(ctx: Context): Fx
 		nextFoot = 1,
 		landed = 0,
 		wait = 0,
+		curls = 1,
 		hand = 1,
 		isCovered = false,
 		blown = math.huge,
@@ -139,6 +143,7 @@ function Fx.new(ctx: Context): Fx
 end
 
 local dustRing: (self: Fx, count: number) -> ()
+local raiseDust: (self: Fx, radius: number, count: number) -> ()
 
 local function makeShow(self: Fx): Show.Show
 	local show = Show.new(self.kit:Branch("Show"), self.ground, {
@@ -160,9 +165,16 @@ local function makeShow(self: Fx): Show.Show
 end
 
 local function makeRest(self: Fx): Rest.Rest
-	local rest = Rest.new(self.kit, function(name: string): Vector3
-		return self:Place(name)
-	end, self.root)
+	local rest = Rest.new(self.kit, {
+		Place = function(name: string): Vector3
+			return self:Place(name)
+		end,
+		root = self.root,
+		ground = self.ground,
+		Dust = function(radius: number, count: number)
+			raiseDust(self, radius, count)
+		end,
+	})
 	self.rest = rest
 	return rest
 end
@@ -241,6 +253,15 @@ function dustRing(self: Fx, count: number)
 				break
 			end
 		end
+	end
+end
+
+-- At once, in the colour of the floor that is under him now.
+function raiseDust(self: Fx, radius: number, count: number)
+	local hit = findGround(self)
+	if hit then
+		aimFeet(self, hit, radius, false)
+		dustRing(self, count)
 	end
 end
 
@@ -477,12 +498,20 @@ function Fx.Transformed(self: Fx, dt: number)
 	end
 	stepSmoke(self, Effects.RestSmoke * (1 - smooth(END + 0.1, END + HANDOVER, t)), 0, dt) -- the scarf takes its place
 	rest:Step(dt, 1, EYE, right)
-	if t > END + HANDOVER then
-		throwCurls(self, CURLS, 0, dt, function(side: number): () -> Vector3
-			return rest:Pick(side)
-		end)
+	if rest:IsBusy() then
+		self.curls = math.max(self.curls - dt / MELT, 0)
+		if self.curls == 0 then
+			self.smoke:Clear()
+		end
+	else
+		self.curls = 1
+		if t > END + HANDOVER then
+			throwCurls(self, CURLS, 0, dt, function(side: number): () -> Vector3
+				return rest:Pick(side)
+			end)
+		end
 	end
-	self.smoke:Step(dt, EYE, right, 1)
+	self.smoke:Step(dt, EYE, right, self.curls)
 end
 
 -- Hit 1 to 4 of the basic attack, started `age` seconds ago: the white cut of his fist. It follows the body by itself and ends by itself.
@@ -499,6 +528,27 @@ function Fx.Impact(self: Fx, at: Vector3, index: number)
 	end
 end
 
+-- A special attack of Config.Attacks, started `age` seconds ago. It follows the body by itself and ends by itself.
+function Fx.Attack(self: Fx, id: string, age: number)
+	if not self.isOver and not self.isFar then
+		(self.rest or makeRest(self)):Attack(id, age)
+	end
+end
+
+-- It was interrupted: what hangs on the fighter melts away.
+function Fx.StopAttack(self: Fx)
+	if self.rest then
+		self.rest:StopAttack()
+	end
+end
+
+-- Its blow has touched an enemy, or only a wall when isHit is false. way: where the blow goes.
+function Fx.AttackImpact(self: Fx, id: string, at: Vector3, way: Vector3, isHit: boolean)
+	if not self.isOver and not self.isFar then
+		(self.rest or makeRest(self)):AttackImpact(id, at, way, isHit)
+	end
+end
+
 -- The puff that gives the avatar back. It runs on its own and removes everything when its last speck is gone.
 function Fx.Revert(self: Fx, at: CFrame)
 	if self.isOver then
@@ -509,6 +559,7 @@ function Fx.Revert(self: Fx, at: CFrame)
 	for name in AVATAR do
 		last[name] = self:Place(name)
 	end
+	self:StopAttack()
 	self.last, self.rig = last, nil
 	local kit = self.kit
 	local middle = at.Position

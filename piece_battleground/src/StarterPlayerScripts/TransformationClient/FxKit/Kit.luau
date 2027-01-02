@@ -45,6 +45,11 @@ for name, hex in Config.Effects.Colors :: { [string]: string } do
 	colors[name] = Color3.fromHex(hex)
 end
 Kit.colors = colors
+local tints: { [string]: ColorSequence } = {}
+for name, color in colors do
+	tints[name] = ColorSequence.new(color)
+end
+Kit.tints = tints
 
 local function make(name: string, parent: Instance, quality: number, budget: Budget): Kit
 	local folder = Instance.new("Folder")
@@ -113,8 +118,8 @@ function Kit.Source(self: Kit, spot: Attachment, name: string, direction: Enum.N
 	set(style)
 	if not picture.isOwn then
 		set(style.Plain)
-	elseif picture.isSheet then
-		emitter.FlipbookLayout = Enum.ParticleFlipbookLayout.Grid4x4
+	elseif picture.grid > 1 then
+		emitter.FlipbookLayout = if picture.grid == 2 then Enum.ParticleFlipbookLayout.Grid2x2 else Enum.ParticleFlipbookLayout.Grid4x4
 		emitter.FlipbookMode = Enum.ParticleFlipbookMode.OneShot
 	end
 	emitter.Parent = spot

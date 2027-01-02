@@ -62,6 +62,18 @@ function World.holds(root: BasePart, length: number): boolean
 	return false
 end
 
+-- There is something to stand on under this point, from `up` studs above it to `down` studs below.
+function World.hasGround(at: Vector3, up: number, down: number): boolean
+	local depth = up + down
+	return World.clear(at + Vector3.yAxis * up, -Vector3.yAxis, depth, 0.3) < depth
+end
+
+-- Along the ground; nil when it points straight up or down.
+function World.flat(direction: Vector3): Vector3?
+	local level = Vector3.new(direction.X, 0, direction.Z)
+	return if level.Magnitude > 0.05 then level.Unit else nil
+end
+
 -- From the centre of the root part down to the feet.
 function World.legLength(humanoid: Humanoid, root: BasePart): number
 	local legs = if humanoid.RigType == Enum.HumanoidRigType.R6 then 2 else 0 -- R6: HipHeight leaves them out

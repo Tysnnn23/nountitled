@@ -230,10 +230,16 @@ function mock.load(folder: string, more)
 	local loaded = {}
 	local services = { Workspace = mock.workspace, RunService = mock.run, ReplicatedStorage = mock.storage, ChangeHistoryService = {} }
 	local env
-	local function module(name: string)
+	local function place(path: string) -- a script or a folder of the sources: its Parent, and what it holds by name
+		return setmetatable({ path = path }, { __index = function(_, key)
+			return place(if key == "Parent" then path:match("^(.*)/[^/]*$") or "" elseif path == "" then key else `{path}/{key}`)
+		end })
+	end
+	local function module(item)
+		local name: string = if type(item) == "string" then item else item.path
 		if loaded[name] == nil then
 			local own = table.clone(env)
-			own.script = { Parent = setmetatable({}, { __index = function(_, key) return key end }) }
+			own.script = place(name)
 			loaded[name] = luau.load(fs.readFile(`{folder}/{name}.luau`), { debugName = name, environment = own })()
 		end
 		return loaded[name]

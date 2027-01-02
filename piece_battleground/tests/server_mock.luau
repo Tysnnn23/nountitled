@@ -76,7 +76,7 @@ local DEFAULTS = {
 	},
 	Player = { UserId = 0, Neutral = true },
 	HumanoidDescription = { HeadColor = 0, LeftArmColor = 0, RightArmColor = 0, TorsoColor = 0, LeftLegColor = 0, RightLegColor = 0 },
-	Workspace = {}, Terrain = {}, Players = {}, Model = {}, Folder = {}, Tool = {}, ForceField = {}, RemoteEvent = {}, ModuleScript = {}, Script = {}, Backpack = {}, Team = {},
+	Workspace = {}, Terrain = {}, Players = {}, Model = {}, Folder = {}, Tool = {}, ForceField = {}, RemoteEvent = {}, ModuleScript = {}, Script = {}, LocalScript = {}, Backpack = {}, Team = {},
 }
 local OPTIONAL = { -- properties that may be nil
 	Motor6D = { Part0 = true, Part1 = true }, BallSocketConstraint = { Attachment0 = true, Attachment1 = true }, AnimationConstraint = { Attachment0 = true, Attachment1 = true },
@@ -230,10 +230,30 @@ function methods:Destroy()
 		child:Destroy()
 	end
 end
+function methods:Clone()
+	local d = data[self]
+	local copy = new(d.class)
+	for key, value in d.props do
+		data[copy].props[key] = value
+	end
+	for name, value in d.attributes do
+		data[copy].attributes[name] = value
+	end
+	for _, child in d.children do
+		child:Clone().Parent = copy
+	end
+	if Mock.onClone then
+		Mock.onClone(copy)
+	end
+	return copy
+end
 function methods:SetAttribute(name, value)
 	local d = data[self]
 	d.attributes[name] = value
 	d.writes = (d.writes or 0) + 1
+	if Mock.onAttribute then
+		Mock.onAttribute(self, name, value)
+	end
 end
 function methods:GetAttribute(name)
 	return data[self].attributes[name]
@@ -368,7 +388,8 @@ end
 local INNER = { -- local tables of the modules, read at the end of each scenario: they must be empty
 	GaugeService = "gauges = gauges, lastHits = lastHits", CombatState = "locks = locks, ragdolls = ragdolls",
 	TransformationService = "sessions = sessions, lastRequest = lastRequest", Commands = "lastUse = lastUse, dummies = dummies",
-	StrikeService = "running = running, victims = victims, lastClick = lastClick",
+	StrikeService = "running = running, lastClick = lastClick", Blows = "victims = victims", ToolService = "given = given",
+	AttackService = "running = running, readyAt = readyAt, lastAsk = lastAsk",
 }
 
 -- The real defaults; any other property is an error.
@@ -389,22 +410,29 @@ end
 function Mock.world(options)
 	options = options or {}
 	connections = 0
-	local world = { now = 1000.25, warnings = {}, walls = {}, floors = {}, delayed = {} }
+	local world = { now = 1000.25, warnings = {}, walls = {}, floors = {}, delayed = {}, clones = {} }
+	Mock.onAttribute = nil
+	Mock.onClone = function(copy)
+		if copy:IsA("Tool") then
+			table.insert(world.clones, copy)
+		end
+	end
 	local workspace, players, replicated = new("Workspace"), new("Players"), new("Folder")
 	workspace.Name = "Workspace"
 	rawset(workspace, "Terrain", new("Terrain"))
 	world.workspace, world.players, world.replicated = workspace, players, replicated
 	local heartbeat = newSignal()
-	-- The world: terrain at y = 0, flat floors made of parts ({ from, to, y } along x), walls (planes x = wall.x, up to wall.top), and a sea
-	-- whose surface is at world.water. A ray that starts under water does not find the surface.
-	local function cast(from, step, params, halfWidth)
+	-- The world: terrain at y = 0, flat floors made of parts ({ from, to, y } along x), walls (planes x = wall.x, up to wall.top, from
+	-- wall.left to wall.right along z, with any normal), and a sea whose surface is at world.water. A ray that starts under water does not
+	-- find the surface. halfWidth, halfHeight: of the plate that is pushed instead of the ray.
+	local function cast(from, step, params, halfWidth, halfHeight)
 		assert(from.X == from.X and step.X == step.X, "invalid input") -- Blockcast throws for it
 		local onlyTerrain = params.FilterType == Enum.RaycastFilterType.Include
 		assert(not onlyTerrain or params.FilterDescendantsInstances[1] == workspace.Terrain)
-		local best, bestPart, material = 1, nil, Enum.Material.Plastic
-		local function try(k, part, its)
+		local best, bestPart, material, normal, touch = 1, nil, Enum.Material.Plastic, Vector3.yAxis, nil
+		local function try(k, part, its, facing, at)
 			if k >= 0 and k <= best then
-				best, bestPart, material = k, part, its
+				best, bestPart, material, normal, touch = k, part, its, facing or Vector3.yAxis, at
 			end
 		end
 		if step.Y < 0 then
@@ -421,24 +449,29 @@ function Mock.world(options)
 			end
 			for _, wall in world.walls do
 				local k = (wall.x - from.X) / step.X
-				if step.X ~= 0 and from.Y + step.Y * k <= (wall.top or math.huge) then
-					try(k, wall, Enum.Material.Plastic)
+				local at = from + step * k
+				local left, right = wall.left or -math.huge, wall.right or math.huge
+				local isBeside = at.Z + halfWidth < left or at.Z - halfWidth > right
+				if step.X ~= 0 and at.Y - halfHeight <= (wall.top or math.huge) and not isBeside then
+					local facing = wall.normal or Vector3.xAxis * -math.sign(step.X)
+					local y = math.min(at.Y, wall.top or math.huge)
+					try(k, wall, Enum.Material.Plastic, facing, Vector3.new(at.X, y, math.clamp(at.Z, left, right)))
 				end
 			end
 		end
 		if not bestPart then
 			return nil
 		end
-		return { Position = from + step * best, Distance = (step * best).Magnitude, Instance = bestPart, Material = material }
+		return { Position = touch or from + step * best, Distance = (step * best).Magnitude, Instance = bestPart, Material = material, Normal = normal }
 	end
 	rawset(workspace, "GetServerTimeNow", function()
 		return world.now
 	end)
 	rawset(workspace, "Raycast", function(_, from, step, params)
-		return cast(from, step, params, 0)
+		return cast(from, step, params, 0, 0)
 	end)
 	rawset(workspace, "Blockcast", function(_, frame, size, step, params)
-		return cast(frame.Position, step, params, size.X / 2)
+		return cast(frame.Position, step, params, size.X / 2, size.Y / 2)
 	end)
 	-- Parts whose own box meets this box, seen along the axes of the latter; only what is under the listed instances.
 	rawset(workspace, "GetPartBoundsInBox", function(_, frame, size, params)
@@ -537,21 +570,38 @@ function Mock.world(options)
 			return cache[node][1]
 		end,
 	}
+	local KINDS = { { ".client.luau", "LocalScript" }, { ".luau", "ModuleScript" }, { ".remote", "RemoteEvent" } }
+	local function fill(parent, path)
+		for _, file in fs.readDir(path) do
+			if fs.isDir(path .. file) then
+				local name = string.match(file, "^(.*)%.tool$")
+				local made = new(if name then "Tool" else "Folder")
+				made.Name = name or file
+				fill(made, path .. file .. "/")
+				made.Parent = parent
+				continue
+			end
+			for _, kind in KINDS do
+				if string.sub(file, -#kind[1]) == kind[1] and not string.find(file, ".server.luau", 1, true) then
+					local made = new(kind[2])
+					made.Name, made.Parent = string.sub(file, 1, -#kind[1] - 1), parent
+					data[made].path = path .. file
+					break
+				end
+			end
+		end
+	end
 	local function folder(parent, path)
 		local made = new("Folder")
 		made.Name, made.Parent = "Transformation", parent
-		for _, file in fs.readDir(path) do
-			local name = string.match(file, "^(%w+)%.luau$")
-			if name then
-				local module = new("ModuleScript")
-				module.Name, module.Parent = name, made
-				data[module].path = path .. file
-			end
-		end
+		fill(made, path)
 		return made
 	end
 	local server = new("Folder")
 	folder(replicated, SRC .. "ReplicatedStorage/Transformation/")
+	if options.noRemotes then
+		replicated.Transformation.Remotes:Destroy()
+	end
 	local services_ = folder(server, SRC .. "ServerScriptService/Transformation/")
 	function world.require(name)
 		local node = services_:FindFirstChild(name) or replicated.Transformation:FindFirstChild(name)
@@ -619,12 +669,21 @@ function Mock.world(options)
 	end
 
 	local nextId = 100
+	-- A new body comes with a new, empty bag: what was in the old one is gone.
+	local function newBag(player)
+		if data[player].backpack then
+			data[player].backpack:Destroy()
+		end
+		local bag = new("Backpack")
+		data[player].backpack, bag.Parent = bag, player
+	end
 	function world.spawn(player, position, upgraded)
 		local old = player.Character
 		if old then
 			player.CharacterRemoving:Fire(old)
 			player.Character = nil
 			old:Destroy()
+			newBag(player)
 		end
 		local character = Mock.character(player.Name, position, upgraded)
 		data[character].player = player
@@ -641,7 +700,7 @@ function Mock.world(options)
 		nextId += 1
 		local player = new("Player")
 		player.Name, player.UserId = name, nextId
-		data[player].backpack = new("Backpack")
+		newBag(player)
 		player.Parent = players
 		players.PlayerAdded:Fire(player)
 		world.spawn(player, position or Vector3.new(0, 3, 0), upgraded)

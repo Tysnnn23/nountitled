@@ -60,9 +60,40 @@ Config.Strike = {
 	HearDistance = 300, -- studs: clients further away are not told about an impact
 }
 
+-- The special attacks, only once transformed, by id. Each one is a tool in the inventory bar: choosing it starts the attack.
+-- Seconds count from the start of the attack. Box: width, height, depth in studs, its near side at the middle of the attacker.
+Config.Attacks = {
+	KongGun = {
+		Name = "Kong Gun", -- what players read
+		Order = 1, -- place among the attacks
+		Cooldown = 6, -- from the start; an attack that was interrupted costs it too
+		Launch = 0.5, -- before: he stops and the arm sinks into itself; then he springs forward
+		Jerks = { 0.1, 0.24, 0.36, 0.45 }, -- the arm sinks in so many jerks; each one piles up a thick fold on it
+		At = 0.72, -- the arm shoots out: the only moment that can hurt
+		Length = 1.25, -- then he is free again
+		Settle = 0.35, -- the body takes this long to come back to what it was doing
+		Enter = 0.14, -- and this long to leave it
+		Land = 1.07, -- his toes touch the ground again
+		Dash = 80, -- studs per second, from Launch to At
+		Gap = 8, -- studs: he stops this far from an enemy, the arm does the rest
+		Box = Vector3.new(9, 10, 20),
+		Damage = 30,
+		Throw = 140, -- studs per second, straight ahead of the attacker
+		Lift = 36,
+		RagdollTime = 2,
+		Respite = 1.5, -- seconds on his feet before the one who was thrown can be held or thrown again, whoever attacks: nobody is locked for ever
+		MaxTargets = 1, -- the nearest enemy of the box
+		MaxTravel = 34, -- studs from the place where it started: further, the blow is refused
+		HitKick = 0.7, -- bump of the camera for who gives or takes it, 0 to 1
+		Stand = 0.12, -- seconds after the blow during which he keeps facing it, arm stretched: then he walks again
+		Camera = { Back = 2, Narrow = 6, Forward = 2.6, Wide = 14, Return = 0.5 }, -- of the attacker: studs back and degrees less while the arm sinks, studs forward and degrees more at the spring, seconds from there until nothing is left
+	},
+}
+
 Config.Requests = { -- seconds
 	MinInterval = 0.25, -- between two calls of the remote by one player; faster ones are dropped
 	StrikeInterval = 0.04, -- the same for the clicks of the basic attack, which have their own count
+	AttackInterval = 0.1, -- the same for the special attacks
 	EndGrace = 2, -- once transformed, the same button does nothing for this long: the presses of the 9 seconds are over
 	EndConfirm = 3, -- then a first press only warns; a second one within this time ends the transformation
 }
@@ -87,12 +118,18 @@ Config.Sound = {
 		Swing = 0.45, -- basic attack
 		Blow = 0.75, -- a hit that lands
 		LastBlow = 1, -- the last one of the series
+		Attack = 0.8, -- a special attack, from its start
+		AttackBlow = 1.15, -- a special attack that lands on somebody: the loudest of all
+		AttackWall = 0.85, -- on a wall, when nobody is hit
 	},
 	Vary = 0.025, -- each sound is played a little higher or lower, by this share at most
 	MostAtOnce = 10, -- short sounds alive at the same time on one client; the oldest gives way
 	Steel = { "Steel1", "Steel2", "Steel3", "Steel4" }, -- never the same twice in a row
 	Swings = { "Swing1", "Swing2", "Swing3", "Swing4" }, -- by number of the hit
 	Blows = { "Blow1", "Blow2", "Blow1", "Blow3" },
+	Attacks = { -- by id of Config.Attacks. Body: the whole attack, its time 0 is the start; Blow: it lands on somebody; Wall: on a wall
+		KongGun = { Body = "KongGun", Blow = "KongBlow", Wall = "KongWall" },
+	} :: { [string]: { Body: string, Blow: string, Wall: string } },
 	Clips = { -- where each sound lies in the file: start and stop in seconds, printed and checked by tools/cut_audio.py
 		Scene = { 0, 9.6 },
 		Steel1 = { 9.8, 10.6 },
@@ -106,6 +143,9 @@ Config.Sound = {
 		Blow1 = { 16.8, 17.3 },
 		Blow2 = { 17.5, 18.05 },
 		Blow3 = { 18.3, 19.4 },
+		KongGun = { 19.6, 21.2 },
+		KongBlow = { 21.4, 23.3 },
+		KongWall = { 23.5, 24.9 },
 	} :: { [string]: { number } },
 }
 
@@ -152,6 +192,18 @@ Config.Effects = { -- smoke, ink, wind and shockwave, drawn by each client for e
 	FlashSize = 1.9, -- height of the flash of the shockwave, as a share of the screen: it stands behind the body and must pass its edge
 	RimStrength = 0.9, -- red light on the edge of the coated limbs, 0 to 1
 	Distortion = true, -- bright edge of a bubble of pressed air that swells behind him for a third of a second at the release
+	KongGun = {
+		FoldSize = 1, -- thickness of the folds that pile up on the arm; 0: none
+		BurstSize = 19, -- studs: orange and gold star behind him at the start
+		FlightSize = 20, -- white star that bursts behind him when he springs
+		StarSize = 22, -- white star with many points around him at the blow
+		RingSize = 6.5, -- radius of the ring of air that stands across the way of the fist
+		HitStarSize = 17, -- white spikes around the place of the blow
+		HitRingSize = 10, -- radius of the second ring, there
+		TunnelLength = 36, -- studs: blue and white rays that go away with the enemy
+		TunnelTime = 0.5, -- seconds
+		CrackTime = 2, -- seconds that the cracks stay on a wall
+	},
 	BeamTopFirst = true, -- the top of a picture lies at Attachment0 of a Beam; set to false if the smoke ribbons fly tail first
 	Colors = { -- hex strings
 		Smoke = "#FFFFFF",
@@ -159,6 +211,8 @@ Config.Effects = { -- smoke, ink, wind and shockwave, drawn by each client for e
 		Azure = "#7CCBFF", -- soft lights beside the body once transformed
 		Warm = "#FF8A2E", -- heart of the last blow
 		Cream = "#FFF0CC", -- its rays and its ring
+		Gold = "#FFC02E", -- first burst of the Kong Gun
+		Deep = "#3A7DF0", -- darkest rays behind an enemy who is thrown away
 		Ink = "#120D14",
 		Crimson = "#E21E2C",
 		Dust = "#D2C6B6", -- mixed with the colour of the ground
@@ -166,7 +220,7 @@ Config.Effects = { -- smoke, ink, wind and shockwave, drawn by each client for e
 	},
 }
 
-Config.Keys = { Transform = Enum.KeyCode.G, GamepadTransform = Enum.KeyCode.DPadUp, GamepadStrike = Enum.KeyCode.ButtonR2 } -- not a stick: it clicks by accident while running
+Config.Keys = { Transform = Enum.KeyCode.G, GamepadTransform = Enum.KeyCode.DPadUp, GamepadStrike = Enum.KeyCode.ButtonR2, GamepadAttack = Enum.KeyCode.ButtonX } -- not a stick: it clicks by accident while running
 
 -- Names used on both sides of the network. State is carried by attributes of the Player, so late joiners see it too.
 Config.Attributes = {
@@ -175,10 +229,13 @@ Config.Attributes = {
 	Gauge = "TransformGauge", -- number
 	StrikeIndex = "StrikeIndex", -- on the character: 1 to 4, the last hit that was started
 	StrikeStart = "StrikeStart", -- on the character: server time at which it started; always written after StrikeIndex
+	AttackName = "AttackName", -- on the character: id of the special attack that is running; both are removed when it ends or is interrupted
+	AttackStart = "AttackStart", -- on the character: server time at which it started; always written after AttackName
+	ReadyPrefix = "Ready_", -- on the player, followed by the id of an attack: server time from which it can be used again
 	Immobilized = "Immobilized", -- on the character: true while locked; blocks every ability
 	Ragdolled = "Ragdolled", -- on the character
 }
-Config.Remotes = { Request = "Request", Notice = "Notice", Impact = "Impact" } -- RemoteEvents in ReplicatedStorage.Transformation.Remotes
+Config.Remotes = { Request = "Request", Notice = "Notice", Impact = "Impact", AttackImpact = "AttackImpact" } -- RemoteEvents in ReplicatedStorage.Transformation.Remotes
 Config.FighterName = "Fighter" -- the rigged model, in ReplicatedStorage.Transformation
 Config.FxAssetsName = "FxAssets" -- meshes and images of the effects, same place
 

@@ -42,8 +42,8 @@ function Ground.new(kit: Kit.Kit): Ground
 	return setmetatable({ kit = kit, params = params, refreshed = -math.huge, centre = nil, heights = {}, points = kit:Pick(8, 10, 12) } :: Fields, Ground)
 end
 
--- Players, dummies and the effects themselves are not ground.
-function Ground.Cast(self: Ground, from: Vector3, depth: number): Hit?
+-- The first thing of the map on this way. Players, dummies and the effects themselves are not part of it.
+function Ground.Ray(self: Ground, from: Vector3, way: Vector3): Hit?
 	local now = os.clock()
 	if now - self.refreshed > 0.5 then
 		self.refreshed = now
@@ -56,7 +56,7 @@ function Ground.Cast(self: Ground, from: Vector3, depth: number): Hit?
 		table.insert(ignored, self.kit.folder.Parent or self.kit.folder)
 		self.params.FilterDescendantsInstances = ignored
 	end
-	local hit = Workspace:Raycast(from, Vector3.new(0, -depth, 0), self.params)
+	local hit = Workspace:Raycast(from, way, self.params)
 	if not hit then
 		return nil
 	end
@@ -71,6 +71,10 @@ function Ground.Cast(self: Ground, from: Vector3, depth: number): Hit?
 		color = hit.Instance.Color
 	end
 	return { at = hit.Position, normal = if isWater then UP else hit.Normal, isWater = isWater, color = color }
+end
+
+function Ground.Cast(self: Ground, from: Vector3, depth: number): Hit?
+	return self:Ray(from, Vector3.new(0, -depth, 0))
 end
 
 function Ground.DustColor(_self: Ground, hit: Hit): Color3

@@ -223,9 +223,28 @@ do
 			check(settings.Clips[name], name .. " is in the file")
 		end
 	end
+	for id, attack in Config.Attacks do
+		local names = settings.Attacks[id]
+		check(names, id .. " has its sounds")
+		for _, name in names do
+			used[name] = true
+			check(settings.Clips[name], name .. " is in the file")
+		end
+		local body = settings.Clips[names.Body]
+		check(body[2] - body[1] >= attack.Length, id .. " is heard until its end")
+	end
+	for id in settings.Attacks do
+		check(Config.Attacks[id], id .. " is an attack")
+	end
 	for name in settings.Clips do
 		check(used[name], name .. " is used")
 	end
+	local first = { Scene = { 0, 9.6 }, Steel1 = { 9.8, 10.6 }, Steel2 = { 10.8, 11.6 }, Steel3 = { 11.8, 12.6 }, Steel4 = { 12.8, 13.6 }, Swing1 = { 13.8, 14.24 }, Swing2 = { 14.5, 14.9 }, Swing3 = { 15.1, 15.54 }, Swing4 = { 15.8, 16.54 }, Blow1 = { 16.8, 17.3 }, Blow2 = { 17.5, 18.05 }, Blow3 = { 18.3, 19.4 } }
+	for name, clip in first do
+		check(settings.Clips[name][1] == clip[1] and settings.Clips[name][2] == clip[2], name .. " has not moved")
+	end
+	local volumes = settings.Volumes
+	check(volumes.AttackBlow >= volumes.LastBlow and volumes.AttackBlow > volumes.AttackWall, "the blow of an attack is the loudest")
 	check(#settings.Swings == #Config.Strike.Hits and #settings.Blows == #Config.Strike.Hits, "a swing and a blow for each hit")
 	if fs.isFile(FILE) then -- an Ogg page carries the number of samples so far: the last one gives the length
 		local data = fs.readFile(FILE)
@@ -252,6 +271,9 @@ do
 	Sounds.bounce(root, 1)
 	Sounds.strike(root, 1)
 	Sounds.impact(roblox.Vector3.zero, 4)
+	check(Sounds.attack(root, "KongGun", 0) == nil, "no attack without an id")
+	Sounds.attackImpact(roblox.Vector3.zero, "KongGun", true)
+	Sounds.attackImpact(roblox.Vector3.zero, "KongGun", false)
 	check(#world.sounds == 0, "no Sound is made without an id")
 	check(#world.warnings == 1 and string.find(world.warnings[1], "Aucun son : importez fighter_sounds.ogg puis mettez son identifiant dans Config.Sound.FileId.", 1, true), "one warning, in French")
 end
@@ -369,6 +391,110 @@ do
 	Sounds.strike(root, 1)
 	check(#alive() == 0, "too far to be heard: nothing is made")
 	rawget(root, "own").Position = roblox.Vector3.zero
+end
+
+-- Special attacks ----------------------------------------------------------------------------------------------------------------
+do
+	local Sounds = fresh(77)
+	local settings = Config.Sound
+	local volumes = settings.Volumes
+	Sounds.stock()
+	local function region(sound, clip, late)
+		return near(sound.PlaybackRegion.Min, clip[1] + late) and near(sound.PlaybackRegion.Max, clip[2])
+	end
+	for id, names in settings.Attacks do
+		local body = settings.Clips[names.Body]
+		local length = body[2] - body[1]
+		local playing = Sounds.attack(root, id, 0)
+		local sound = alive()[1]
+		check(playing and sound.Playing and sound.Parent == root and region(sound, body, 0), id .. " is heard from its start, on the fighter")
+		check(sound.PlaybackSpeed == 1 and near(sound.Volume, settings.Volume * volumes.Attack), "at its true speed: its accents follow the body")
+		check(sound.RollOffMaxDistance == settings.RollOffMax and sound.RollOffMinDistance == settings.RollOffMin, "it fades with the distance")
+		pass(length - 0.1)
+		check(not sound.isGone, "whole")
+		pass(0.2)
+		check(sound.isGone and #alive() == 0, "then removed")
+
+		for _, age in { 0.3, 0.72, 1.2 } do
+			Sounds.attack(root, id, age)
+			sound = alive()[1]
+			check(region(sound, body, age), `{age} s late: starts inside the clip`)
+			pass(length - age + 0.05)
+			check(sound.isGone, "and ends with it")
+		end
+		Sounds.attack(root, id, -0.05)
+		check(region(alive()[1], body, 0), "a clock a little ahead: from the start")
+		pass(2)
+		check(Sounds.attack(root, id, length) == nil and Sounds.attack(root, id, 60) == nil and #alive() == 0, "over: nothing is made")
+
+		playing = Sounds.attack(root, id, 0)
+		sound = alive()[1]
+		pass(0.2)
+		for step = 3, 0, -1 do -- interrupted
+			playing:Fade(step / 4)
+			check(near(sound.Volume, settings.Volume * volumes.Attack * step / 4), "it goes down")
+			pass(0.02)
+		end
+		playing:Destroy()
+		check(sound.isGone and not sound.Playing and #alive() == 0 and world.connections == 0, "and is gone")
+		playing:Fade(1)
+		playing:Destroy()
+		pass(2)
+
+		for _, isHit in { true, false } do
+			local at = roblox.Vector3.new(3, 5, -20)
+			Sounds.attackImpact(at, id, isHit)
+			sound = alive()[1]
+			local spot = sound.Parent
+			local clip = settings.Clips[if isHit then names.Blow else names.Wall]
+			check(region(sound, clip, 0) and sound.Playing, if isHit then "the blow" else "the wall")
+			check(near(sound.Volume, settings.Volume * (if isHit then volumes.AttackBlow else volumes.AttackWall)), "its volume")
+			check(spot.ClassName == "Attachment" and spot.Position == at and spot.Parent == services.Workspace.Terrain, "heard where it lands")
+			pass(2.5, isHit)
+			check(sound.isGone and spot.isGone, "the sound and its place are removed")
+		end
+
+		Sounds.attackImpact(roblox.Vector3.new(0, 0, settings.RollOffMax + 40), id, true)
+		rawget(root, "own").Position = roblox.Vector3.new(900, 0, 0)
+		check(Sounds.attack(root, id, 0) == nil and #alive() == 0, "too far to be heard: nothing is made")
+		rawget(root, "own").Position = roblox.Vector3.zero
+
+		playing = Sounds.attack(root, id, 0)
+		for _ = 1, 40 do
+			Sounds.attack(root, id, 0)
+			Sounds.attackImpact(roblox.Vector3.zero, id, true)
+			Sounds.strike(root, 1)
+		end
+		check(#alive() == settings.MostAtOnce, "attacks count among the sounds alive at the same time")
+		playing:Fade(0.5) -- the oldest has given way: whoever still holds it does no harm
+		playing:Destroy()
+		pass(3)
+		check(#alive() == 0 and world.connections == 0, "nothing is left")
+
+		world.isLoaded, world.loadWait = false, 0.3
+		Sounds.attack(root, id, 0.1)
+		sound = alive()[1]
+		check(not sound.Playing, "waits for its file")
+		pass(0.35)
+		check(sound.Playing and near(sound.PlaybackRegion.Min, body[1] + 0.4), "then begins where the body is by now")
+		pass(2)
+		world.loadWait = nil
+		Sounds.attack(root, id, 0)
+		pass(length + 0.05)
+		check(#alive() == 0 and world.connections == 0, "a file that never comes leaves nothing behind")
+		world.isLoaded = true
+	end
+	check(Sounds.attack(root, "?", 0) == nil, "an unknown attack is silent")
+	Sounds.attackImpact(roblox.Vector3.zero, "?", true)
+	check(#alive() == 0 and #world.warnings == 0, "without a warning")
+
+	world.length = 19.6 -- the file of before the attacks
+	check(Sounds.attack(root, "KongGun", 0) ~= nil, "a file too short does not break who calls")
+	Sounds.attackImpact(roblox.Vector3.zero, "KongGun", true)
+	check(#alive() == 0 and #world.warnings == 1, "one warning, nothing played")
+	Sounds.strike(root, 1)
+	check(#alive() == 1, "and what it holds is still heard")
+	pass(2)
 end
 
 -- A file that is late, never comes, or is another one ---------------------------------------------------------------------------

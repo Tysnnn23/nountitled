@@ -5,7 +5,7 @@ from mathutils import Vector
 
 TEX, OUT = sys.argv[1], sys.argv[2]
 TAU = 2 * math.pi; LIGHT = np.array([-.45, -.5, .74]); LIGHT /= np.linalg.norm(LIGHT)  # Blender axes: -Y is the front, Z is up
-NAMES = ["Smoke", "Dust", "DustB", "Trunk", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White"]
+NAMES = ["Smoke", "Dust", "DustB", "Trunk", "CurlR", "CurlL", "RibbonA", "RibbonB", "Whip", "Wind", "Glow", "Ink", "Ember", "Crack", "CrackStrip", "Shock", "Flash", "White", "Spikes", "Nova", "Shard"]
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 import addon_utils; addon_utils.enable("io_scene_fbx", default_set=True)
@@ -74,6 +74,21 @@ def rock(name, seed, mat):
     W = V[np.array(F)].reshape(-1, 3); G = [(3 * i, 3 * i + 1, 3 * i + 2) for i in range(len(F))]; return add(name, W, G, tone(W, G), mat, smooth=False)
 
 
+def fold(name, mat):
+    """One fold of the arm that sinks into itself: a soft thick ring, lying flat, 2.6 studs across; around it a second skin turned inside out, a little larger,
+    which shows only at the edge: the crimson contour. The picture TEX_Fold has the drawing in its upper half and the crimson in its lower half."""
+    n, k = 40, 10; V = []; UV = []; F = []
+    for skin, out in enumerate((0., .055)):
+        base = len(V)
+        for i in range(n + 1):
+            a = i / n * TAU; big = 1.3 * (1 + .03 * math.sin(2 * a + .7) + .022 * math.sin(3 * a + 2)); high = .05 * math.sin(a + 1.1) + .035 * math.sin(2 * a); fat = 1 + .1 * math.sin(2 * a + 2.6) + .07 * math.sin(5 * a)
+            for j in range(k + 1):
+                b = math.pi - j / k * TAU; c, s = math.cos(b), math.sin(b); r = big - .36 + (.36 + out) * math.copysign(abs(c) ** .8, c); z = high + (.25 * fat + out) * math.copysign(abs(s) ** .8, s); V.append((r * math.cos(a), r * math.sin(a), z)); UV.append((i / n, .25 if skin else 1 - .5 * (.03 + .94 * j / k)))
+        for i in range(n):
+            for j in range(k): p, q = base + i * (k + 1) + j, base + (i + 1) * (k + 1) + j; f = (p, q, q + 1, p + 1); F.append(f if skin else f[::-1])
+    return add(name, np.array(V), F, UV, mat)
+
+
 tones = material("FX_Tones", f"{TEX}/TEX_Tones.png"); plain = material("FX_Plain", f"{TEX}/TEX_White.png"); rng = np.random.default_rng(8); made = []
 
 # shockwave just above the ground: a narrow blade, knife edge outside, small torn tongues inside, 10 studs across
@@ -94,6 +109,8 @@ for side, s in (("R", 1), ("L", -1)):
     side_tongue = (lambda u, s=s: (s * (.1 - .62 * u ** .8), -.5 + .1 * u, -1.2 + 2.5 * u), lambda u: .15 * fat(u, .3), lambda u: .05 * fat(u, .3))
     made.append(blades(f"FX_Swirl{side}", [main, side_tongue], plain))
 made += [puff("FX_PuffA", 4, 13, tones), puff("FX_PuffB", 9, 11, tones), rock("FX_RockA", 3, plain), rock("FX_RockB", 12, plain)]
+
+made.append(fold("FX_Fold", material("FX_Skin", f"{TEX}/TEX_Fold.png")))
 
 # ------------------------------------------------ picture carriers: one small plane each, facing up
 for i, n in enumerate(NAMES):

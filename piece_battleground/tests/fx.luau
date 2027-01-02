@@ -676,16 +676,25 @@ local function rested(quality, options)
 		local age = o.age or 0
 		if o.hit then
 			fx:Strike(o.hit, age)
+		elseif o.kong then -- age of a Kong Gun that starts here, or is heard of in its middle
+			age = o.kong
+			fx:Attack("KongGun", age)
 		end
 		while clock < seconds do
 			clock += dt
 			t += dt
+			if o.kong then
+				local rules = world.Config.Attacks.KongGun
+				o.speed = if age >= rules.Launch and age < rules.At then rules.Dash else 0
+			end
 			world.root.CFrame += Vector3.new(0, 0, -(o.speed or 0) * dt)
 			world.root._data.AssemblyLinearVelocity = Vector3.new(0, 0, -(o.speed or 0))
 			world.camera.CFrame += Vector3.new(0, 0, -(o.speed or 0) * dt)
 			rig:Play(t)
 			age += dt
-			if o.hit then
+			if o.kong then
+				rig:Punch(age)
+			elseif o.hit then
 				rig:Swing(o.hit, if o.body then math.floor(age * o.body) / o.body else age)
 			end
 			fx:Transformed(dt)
@@ -1050,6 +1059,489 @@ test("once transformed: nothing when the camera is far, all of it back after, an
 		end
 		clean(world)
 	end
+end)
+
+-- Kong Gun -------------------------------------------------------------------------------------------------------------------
+
+local AHEAD = Vector3.new(0, 0, -1)
+local FLASHES = { "Nova", "Spikes", "Spring", "Contact", "Clash", "Halo", "Warmth" }
+-- Names of what only a Kong Gun shows, whatever its picture. Beams: speed lines and blades are pictures of its own.
+local function marks(world)
+	local names, dump = seen(world)
+	local list = {}
+	for _, name in { "Nova", "Spikes", "Spring", "Contact", "Clash", "Halo", "Warmth", "Splinter", "Sliver", "Pull", "PullRed", "Grit", "Fold", "Wall", "Lens", "RockA", "RockB", "TEX_Shard", "TEX_White" } do
+		if names[name] then
+			table.insert(list, `{names[name]} {name}`)
+		end
+	end
+	return list, names, dump
+end
+local function spot(item) -- of a particle or of a part
+	local at = item.at or item.frame
+	return Vector3.new(at[1], at[2], at[3])
+end
+local function count(list, name)
+	local n = 0
+	for _, item in list do
+		n += if (item.name or item.texture) == name then 1 else 0
+	end
+	return n
+end
+
+test("Kong Gun: each thing at its time, the same at 30, 60 and 144 fps", function()
+	for _, fps in { 30, 60, 144 } do
+		local world, fx, run, rig = rested(3)
+		run(2)
+		world.camera.CFrame = Mock.CFrame.lookAt(Vector3.new(16, 6, -2), Vector3.new(0, 4, -4)) -- from the side: all of it is seen
+		local rules = world.Config.Attacks.KongGun
+		local late, first, last, most = 1 / fps + 1e-3, {}, {}, 0
+		local lances, rings = 0, 0
+		run(2, { fps = fps, kong = 0, each = function(_, _, age)
+			local _, names, dump = marks(world)
+			for name in names do
+				first[name] = first[name] or age
+				last[name] = age
+			end
+			local folds, before, now = names.Fold or 0, 0, 0
+			for _, at in rules.Jerks do
+				now += if age >= at then 1 else 0
+				before += if age - late >= at then 1 else 0
+			end
+			if age < rules.At then
+				assert(folds >= before and folds <= now, `{fps} fps, {age} s: {folds} folds instead of {now}`)
+			end
+			most = math.max(most, folds)
+			for _, part in dump.parts do
+				if part.name == "Fold" and age < rules.At then -- on the arm, across it
+					local fist, elbow, shoulder = rig:Point("RightFist").Position, rig:Point("RightElbow").Position, rig:Point("RightShoulder").Position
+					local axis = (fist - elbow).Unit
+					local off = spot(part) - fist
+					local back = -off:Dot(axis)
+					assert(back > 0.3 and back < (fist - shoulder).Magnitude + 1.4 and (off + axis * back).Magnitude < 0.3, `{age} s: a fold is {back} studs behind the fist`)
+					local up = Vector3.new(part.frame[5], part.frame[8], part.frame[11])
+					assert(math.abs(up:Dot(axis)) > 0.97, "a fold is not across the arm")
+				end
+			end
+			if age >= rules.At + 0.02 and age < rules.At + 0.06 then
+				local fist, n, whole = rig:Point("RightFist").Position, 0, 0
+				for _, beam in dump.beams do
+					local a, b = Vector3.new(beam.a[1], beam.a[2], beam.a[3]), Vector3.new(beam.b[1], beam.b[2], beam.b[3])
+					if beam.texture == "TEX_Shard" and (a - b).Magnitude > 7 and math.min((a - fist).Magnitude, (b - fist).Magnitude) < 5 then
+						n += 1
+						whole += if beam.color[1] > 0.9 and beam.color[3] > 0.9 then 1 else 0
+					end
+				end
+				lances = math.max(lances, n)
+				assert(n == 0 or whole == 1, "the blade has no white heart")
+				for _, part in dump.parts do
+					local up = Vector3.new(part.frame[5], part.frame[8], part.frame[11])
+					if part.name == "Ring" and (spot(part) - fist).Magnitude < 2.5 and math.abs(up:Dot(AHEAD)) > 0.8 then
+						rings += 1
+					end
+				end
+			end
+		end })
+		assert(most == #rules.Jerks, `{most} folds`)
+		assert(lances == 5 and rings > 0, `{lances} blades along the way of the fist, {rings} rings across it`)
+		local function between(name, a, b, c)
+			assert(first[name] and first[name] >= a - 1e-3 and first[name] <= b + late and last[name] <= c + late, `{fps} fps: {name} from {first[name]} to {last[name]} s, wanted from {a}-{b} to {c}`)
+		end
+		between("Nova", 0, 0, 0.21)
+		between("Warmth", 0, 0, 0.36)
+		between("Pull", 0.05, 0.12, rules.Launch + 0.16)
+		between("Wall", rules.Launch, rules.Launch, rules.Launch + 0.34)
+		between("Spring", rules.Launch, rules.Launch, rules.At)
+		between("Spikes", rules.Launch, rules.Launch + 0.04, rules.At + 0.26)
+		between("Lens", rules.At, rules.At, rules.At + 0.23)
+		assert(last.Fold <= rules.At + 0.14 + late, `a fold until {last.Fold} s`)
+		assert(not first.Contact and not first.Halo and not first.Grit, "an impact without any blow that lands")
+		local left = marks(world)
+		assert(#left == 0, `{fps} fps, still there after the attack: {table.concat(left, ", ")}`)
+		assert(#lumps(world) >= 20, "the scarf did not come back")
+		fx:Destroy()
+		clean(world)
+	end
+end)
+
+test("Kong Gun: within the budget, nothing made after the first one, its stock in small pieces", function()
+	local notes = {}
+	for quality = 1, 3 do
+		for _, fps in { 20, 60 } do
+			local world, fx, run = rested(quality, { height = FLAT, longest = true })
+			run(2)
+			world.peak = 0
+			local before, biggest, made, rays = world.created, 0, world.created, 0
+			local cost, frames = 0, 0
+			local function blowLands(age, dt)
+				local at = world.Config.Attacks.KongGun.At
+				if age >= at and age - dt < at then
+					fx:AttackImpact("KongGun", world.root.Position + AHEAD * 7, AHEAD, true)
+				end
+			end
+			run(1.25, { fps = fps, kong = 0, each = function(_, dt, age)
+				biggest = math.max(biggest, world.created - made)
+				made = world.created
+				blowLands(age, dt)
+			end })
+			local stock = world.created - before
+			world.created = 0
+			for _ = 1, 3 do
+				world.raycasts = 0
+				local began = os.clock()
+				run(1.25, { fps = fps, kong = 0, each = function(_, dt, age)
+					rays = math.max(rays, world.raycasts)
+					world.raycasts = 0
+					frames += 1
+					blowLands(age, dt)
+				end })
+				cost += os.clock() - began
+			end
+			assert(world.created == 0, `{world.created} instances made by the next attacks`)
+			assert(world.peak <= CAP[quality], `{world.peak} particles`)
+			assert(biggest <= 90, `{biggest} instances made in one frame`)
+			assert(rays <= 6, `{rays} rays in one frame`)
+			if fps == 60 then
+				table.insert(notes, `quality {quality}: peak {world.peak} particles, {stock} instances, at most {biggest} in a frame, {math.floor(cost / frames * 1e6)} us per frame here`)
+			end
+			fx:Destroy()
+			clean(world)
+		end
+	end
+	return table.concat(notes, "; ")
+end)
+
+-- The drawn stars are open in the middle. What is filled by half or more, read in TEX_Spikes and TEX_Nova: from and to, in shares of the
+-- radius, for each of the four drawings; the last two are thin points with air between them.
+local FILLED = { [0] = { 0.2, 0.5 }, { 0.3, 0.6 }, { 1, 0 }, { 1, 0 } }
+local STARS = { Nova = true, Spikes = true, Spring = true, Contact = true, Clash = true }
+
+local function bend(a, p, q, b, x) -- a place of the curve of a beam
+	local y = 1 - x
+	return a * (y * y * y) + p * (3 * y * y * x) + q * (3 * y * x * x) + b * (x * x * x)
+end
+
+test("Kong Gun: from behind, nothing stays in front of the arm, the head or the legs", function()
+	local worst, who = 0, ""
+	for case = 1, 8 do
+		local quality = if case % 2 == 0 then 3 else 1
+		local world, fx, run, rig = rested(quality, { height = FLAT, seed = case * 131 })
+		run(1.4 + case * 0.37)
+		local since = {}
+		run(world.Config.Attacks.KongGun.Length, { kong = 0, each = function(_, dt, age)
+			local at = world.Config.Attacks.KongGun.At
+			if age >= at and age - dt < at then
+				fx:AttackImpact("KongGun", world.root.Position + AHEAD * 7, AHEAD, true)
+			end
+			local eye, dump = world.camera.CFrame.Position, world.dump()
+			for _, name in { "Head", "RightShoulder", "RightElbow", "RightFist", "LeftFoot", "RightFoot" } do
+				local place, chest = rig:Point(name).Position, rig:Point("Chest").Position
+				if string.find(name, "Foot") and place.Y > 1.5 and place.Z < chest.Z then
+					since[name] = 0
+					continue -- tucked up in front of his hips: his own body is between them and the eye
+				end
+				local deep = (place - eye).Magnitude
+				local function hides(where, half, toEye, hole) -- half: of its thickness. Hidden: the middle of this part of the body is covered
+					local far = (where - eye).Magnitude - toEye
+					local off = apart(eye, where, place) * deep / far
+					return far < deep - 1.2 and off < half and off >= (hole or 0)
+				end
+				local veiled = nil
+				for _, p in dump.particles do
+					local filled = if STARS[p.name] then FILLED[p.frame] else { 0, 0.7 }
+					if p.alpha > 0.3 and hides(spot(p), p.size / 2 * filled[2], p.z, p.size / 2 * filled[1]) then
+						veiled = p.name
+					end
+				end
+				for _, part in dump.parts do
+					if (part.name == "PuffA" or part.name == "PuffB") and hides(spot(part), part.size[1] * 0.45, 0) then
+						veiled = part.name
+					end
+				end
+				for _, beam in dump.beams do
+					local a, b = Vector3.new(beam.a[1], beam.a[2], beam.a[3]), Vector3.new(beam.b[1], beam.b[2], beam.b[3])
+					local p = a + Vector3.new(beam.a[4], beam.a[7], beam.a[10]) * beam.curve[1]
+					local q = b - Vector3.new(beam.b[4], beam.b[7], beam.b[10]) * beam.curve[2]
+					for i = 0, 8 do
+						if beam.alpha > 0.3 and math.max(beam.width[1], beam.width[2]) > 0.5 and hides(bend(a, p, q, b, i / 8), (beam.width[1] + (beam.width[2] - beam.width[1]) * i / 8) * 0.3, 0) then
+							veiled = beam.texture
+						end
+					end
+				end
+				since[name] = if veiled then (since[name] or 0) + 1 else 0
+				if since[name] > worst then
+					worst, who = since[name], `{name} by {veiled} at {math.floor(age * 1000)} ms`
+				end
+			end
+		end })
+		fx:Destroy()
+		clean(world)
+	end
+	assert(worst <= 3, `{worst} frames in a row: {who}`)
+	return `at most {worst} frames in a row: {who}`
+end)
+
+test("Kong Gun: interrupted at any moment, it melts away and the next one is whole", function()
+	for quality = 1, 3, 2 do
+		for _, at in { 0.02, 0.12, 0.3, 0.47, 0.52, 0.6, 0.7, 0.74, 0.8, 0.95, 1.2 } do
+			local world, fx, run = rested(quality)
+			run(1.2)
+			run(at, { kong = 0 })
+			fx:StopAttack()
+			fx:StopAttack()
+			run(0.15)
+			local _, names = marks(world)
+			assert(not names.Fold and not names.Nova and not names.Spikes and not names.TEX_Shard and not names.TEX_White and not names.Wall and not names.Lens, `stopped at {at} s: {table.concat(marks(world), ", ")}`)
+			run(0.45)
+			assert(#marks(world) == 0, `stopped at {at} s: {table.concat(marks(world), ", ")}`)
+			run(0.48, { kong = 0 })
+			assert(count(world.dump().parts, "Fold") == 4, `the next attack has {count(world.dump().parts, "Fold")} folds`)
+			fx:Destroy()
+			clean(world)
+		end
+	end
+end)
+
+test("Kong Gun: destroyed, reverted or out of sight at any moment", function()
+	for i, at in { 0, 0.03, 0.11, 0.3, 0.5, 0.56, 0.69, 0.74, 0.8, 1, 1.4 } do
+		for _, isHit in { true, false } do
+			local function attack()
+				local world, fx, run, rig = rested(1 + i % 3, { height = FLAT, wall = { z = -24, half = 9, top = 14 } })
+				run(0.3)
+				fx:Attack("KongGun", 0)
+				run(at, { kong = 0 })
+				if at > 0.7 then
+					fx:AttackImpact("KongGun", Vector3.new(0, 3, -24), AHEAD, isHit)
+					run(0.03)
+				end
+				return world, fx, run, rig
+			end
+			local world, fx, run = attack()
+			fx:Destroy()
+			fx:Attack("KongGun", 0)
+			fx:AttackImpact("KongGun", Vector3.zero, AHEAD, isHit)
+			fx:StopAttack()
+			clean(world)
+
+			local rig
+			world, fx, run, rig = attack()
+			fx:Revert(world.root.CFrame)
+			rig.dead = true
+			fx:Attack("KongGun", 0)
+			for frame = 1, 150 do
+				world.step(1 / 60)
+				world.heartbeat(1 / 60)
+				if frame == 70 then
+					assert(#marks(world) == 0, `reverted at {at} s: {table.concat(marks(world), ", ")}`)
+				end
+			end
+			clean(world)
+
+			world, fx, run = attack()
+			local near = world.camera.CFrame
+			world.camera.CFrame = CFrame.new(0, 10, 400)
+			run(0.02)
+			fx:Attack("KongGun", 0.1)
+			fx:AttackImpact("KongGun", Vector3.new(0, 3, -24), AHEAD, isHit)
+			run(0.2, { each = function()
+				local dump = world.dump()
+				assert(#dump.particles + #dump.beams + #dump.parts == 0, "drawn from too far")
+			end })
+			world.camera.CFrame = near
+			run(0.1)
+			assert(#marks(world) == 0, `back in sight: {table.concat(marks(world), ", ")}`)
+			fx:Destroy()
+			clean(world)
+		end
+	end
+end)
+
+test("Kong Gun: seen from its middle, told twice, by somebody else", function()
+	for _, case in { { 0.3, 2 }, { 0.46, 4 }, { 0.65, 4 }, { 0.9, 0 }, { 1.24, 0 }, { 5, 0 }, { -0.05, 0 } } do
+		local world, fx, run = rested(2)
+		run(1.2)
+		run(0.02, { kong = case[1] })
+		local _, names = marks(world)
+		assert((names.Fold or 0) == case[2], `heard of at {case[1]} s: {names.Fold or 0} folds`)
+		assert((names.Nova ~= nil) == (case[1] < 0.1) and not names.Spring, `heard of at {case[1]} s: a burst that is over`)
+		run(1.8, { kong = case[1] + 0.02 })
+		assert(#marks(world) == 0, table.concat(marks(world), ", "))
+		fx:Destroy()
+		clean(world)
+	end
+	local world, fx, run = rested(3)
+	run(1.2)
+	run(0.3, { kong = 0 })
+	local folds = count(world.dump().parts, "Fold")
+	local born = #world.particles
+	fx:Attack("KongGun", 0.27) -- the server confirms what the player already sees
+	run(0.017)
+	assert(count(world.dump().parts, "Fold") == folds and count(world.dump().particles, "Nova") == 0 and math.abs(#world.particles - born) < 12, "the same attack began again")
+	local two = world.Fx.new({ character = world.character, root = world.root, rig = world.rig(), isLocal = false, quality = 1 })
+	two:Transformed(1 / 60)
+	two:Attack("KongGun", 0)
+	two:Transformed(1 / 60)
+	two:Attack("Autre", 0)
+	two:AttackImpact("Autre", Vector3.zero, AHEAD, true)
+	two:StopAttack()
+	two:Destroy()
+	assert(count(world.dump().parts, "Fold") == folds, "the attack of one player ended the one of another")
+	fx:Destroy()
+	clean(world)
+end)
+
+test("Kong Gun on an enemy: spikes, a large ring across the way, then a tunnel that goes away with him", function()
+	for quality = 1, 3 do
+		for _, way in { AHEAD, Vector3.new(1, 0, 0), Vector3.new(0.6, 0, 0.8) } do
+			local world, fx, run = rested(quality)
+			run(1.5)
+			local at = Vector3.new(0, 3, -9)
+			fx:AttackImpact("KongGun", at, way * 3, true) -- a length that is not 1 changes nothing
+			local far, most, wide, halo, blue, white = 0, 0, 0, 0, 0, 0
+			run(0.9, { each = function(clock)
+				local _, names, dump = marks(world)
+				if clock < 0.03 then
+					assert(names.Contact == 1 and names.Clash == 1, "no star around him")
+					for _, p in dump.particles do
+						if p.name == "Contact" then
+							assert((spot(p) - at).Magnitude < 2.5 and p.z < 0, "the star is not behind him")
+						end
+					end
+				end
+				if clock > 0.1 then
+					assert(not names.Clash, `a flash on him after {clock} s`)
+				end
+				local n = 0
+				for _, beam in dump.beams do
+					if beam.texture ~= "TEX_Shard" and beam.texture ~= "TEX_Glow" and beam.texture ~= "TEX_White" then
+						continue
+					end
+					local a, b = Vector3.new(beam.a[1], beam.a[2], beam.a[3]), Vector3.new(beam.b[1], beam.b[2], beam.b[3])
+					local head = (b - at):Dot(way)
+					if (b - a).Magnitude > 4 and (b - a).Unit:Dot(way) > 0.9 and head > 0 then
+						n += 1
+						far = math.max(far, head)
+						if beam.color[3] > 0.9 and beam.color[1] < 0.6 then
+							blue += 1
+						elseif beam.color[1] > 0.8 then
+							white += 1
+						end
+					end
+				end
+				most = math.max(most, n)
+				for _, part in dump.parts do
+					local up = Vector3.new(part.frame[5], part.frame[8], part.frame[11])
+					if part.name == "Ring" and math.abs(up:Dot(way)) > 0.8 then
+						wide = math.max(wide, part.size[1] / 2)
+					end
+				end
+				for _, p in dump.particles do
+					if p.name == "Halo" then
+						halo = math.max(halo, (spot(p) - at):Dot(way))
+					end
+				end
+				if clock > 0.62 then
+					assert(n == 0, `a ray after {clock} s`)
+				end
+			end })
+			assert(far > 30 and far < 42 and halo > 25, `the tunnel goes {far} studs away, its heart {halo}`)
+			assert(most >= 8 and blue > 0 and white > 0, `{most} rays`)
+			assert(wide > world.Config.Effects.KongGun.RingSize, `a ring of {wide} studs`)
+			assert(#marks(world) == 0, table.concat(marks(world), ", "))
+			fx:Destroy()
+			clean(world)
+		end
+	end
+end)
+
+test("Kong Gun on a wall: a ring that lies on it, dust, cracks and a few stones, no tunnel", function()
+	for quality = 1, 3 do
+		for _, half in { 9, 2.6, 0.5 } do -- wide, narrow, a post
+			local world, fx, run = rested(quality, { height = FLAT, wall = { z = -10, half = half, top = 14 } })
+			run(1.5)
+			fx:AttackImpact("KongGun", Vector3.new(0, 4, -10), AHEAD, false)
+			local crack, stones, dust, lies = 0, 0, 0, false
+			run(3, { each = function(clock)
+				local _, names, dump = marks(world)
+				assert(not names.Contact and not names.Halo and not names.TEX_Glow or names.TEX_Glow < 3, "the tunnel of an enemy")
+				stones = math.max(stones, (names.RockA or 0) + (names.RockB or 0))
+				dust = math.max(dust, names.Grit or 0)
+				for _, part in dump.parts do
+					local up = Vector3.new(part.frame[5], part.frame[8], part.frame[11])
+					if part.name == "Decal" and part.frame[3] < -9 then
+						crack = math.max(crack, part.size[1])
+						assert(math.abs(up.Z) > 0.99 and math.abs(part.frame[3] + 10) < 0.2, "the cracks are not on the wall")
+						assert(part.size[1] / 2 < half + 0.5 or half > 4, `cracks of {part.size[1]} studs on a wall of {half * 2}`)
+					elseif part.name == "Ring" and math.abs(up.Z) > 0.99 and math.abs(part.frame[3] + 10) < 0.6 then
+						lies = true
+					end
+				end
+				if clock > 2.6 then
+					assert(crack == 0 or not names.Decal, "the cracks stay")
+				end
+			end })
+			assert(lies and dust >= 2 and stones >= 2 and stones <= 7, `{dust} dust, {stones} stones, ring: {lies}`)
+			assert(if half > 4 then crack > 7 elseif half > 2 then crack > 3 else crack == 0, `cracks of {crack} studs on a wall of {half * 2}`)
+			assert(#marks(world) == 0, table.concat(marks(world), ", "))
+			fx:Destroy()
+			clean(world)
+		end
+	end
+	local world, fx, run = rested(2) -- the wall is gone since: dust in the air, no cracks
+	run(1)
+	fx:AttackImpact("KongGun", Vector3.new(0, 4, -10), Vector3.zero, false)
+	run(0.2)
+	assert(not seen(world).Decal and (seen(world).Grit or 0) > 0, "cracks in the air")
+	fx:Destroy()
+	clean(world)
+end)
+
+test("Kong Gun: no flash for who asked for less motion, its own dust on each floor, no folds without the shape", function()
+	local world, fx, run = rested(3)
+	run(1.5)
+	world.services.GuiService.ReducedMotionEnabled = true
+	local folds = 0
+	run(1.4, { kong = 0, each = function(_, dt, age)
+		if age >= 0.72 and age - dt < 0.72 then
+			fx:AttackImpact("KongGun", world.root.Position + AHEAD * 7, AHEAD, true)
+		end
+		local _, names = marks(world)
+		folds = math.max(folds, names.Fold or 0)
+		for _, name in FLASHES do
+			assert(not names[name], `{name} at {age} s`)
+		end
+	end })
+	assert(folds == 4, "no folds")
+	fx:Destroy()
+	clean(world)
+	for name, ground in { sea = function() return 0, true end, air = function() return nil end, grass = FLAT } do
+		world, fx, run = rested(2, { height = ground })
+		run(1.2)
+		local crest = nil
+		run(1.3, { kong = 0, each = function()
+			for _, part in world.dump().parts do
+				crest = if part.name == "Wall" then part.color else crest
+			end
+		end })
+		if name == "air" then
+			assert(not crest, "a crest of dust in the air")
+		else
+			assert(crest and (crest[3] > 0.95) == (name == "sea"), `{name}: the crest has another colour`)
+		end
+		fx:Destroy()
+		clean(world)
+	end
+	world, fx, run = rested(3, { height = FLAT, bare = true })
+	run(1)
+	run(1.3, { kong = 0, each = function(_, dt, age)
+		if age >= 0.72 and age - dt < 0.72 then
+			fx:AttackImpact("KongGun", world.root.Position + AHEAD * 7, AHEAD, true)
+			fx:AttackImpact("KongGun", world.root.Position + AHEAD * 7, AHEAD, false)
+		end
+		assert(not seen(world).Fold, "folds without their shape")
+	end })
+	assert(#world.warnings == 1, `{#world.warnings} warnings`)
+	fx:Destroy()
+	clean(world)
 end)
 
 test("without any imported asset", function()

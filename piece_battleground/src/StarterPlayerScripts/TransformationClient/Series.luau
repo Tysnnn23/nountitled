@@ -9,7 +9,7 @@ local Config = require(ReplicatedStorage:WaitForChild("Transformation").Config)
 local Series = {}
 Series.__index = Series
 
-type Sent = { index: number, start: number }
+type Sent = { index: number, start: number, isCut: boolean? } -- isCut: another attack has ended the series since
 type Fields = {
 	index: number, -- the last hit shown here, 0 = none
 	start: number, -- when it started here, in server time
@@ -63,7 +63,7 @@ local function guess(self: Series, now: number): (number, number)
 	local index, start, delay = self.sureIndex, self.sureStart, there(self)
 	local latest = if self.back then self.back + delay + PATIENCE else FORGET / 2
 	for _, sent in self.waiting do
-		if now - sent.start < latest then
+		if now - sent.start < latest and not sent.isCut then
 			index, start = following(index, start, sent.start + delay), sent.start + delay
 		end
 	end
@@ -100,6 +100,20 @@ function Series.Next(self: Series, now: number, isHeld: boolean): boolean
 	return true
 end
 
+-- When the blow of the last hit is out: another attack may follow it from then on.
+function Series.BlowAt(self: Series): number
+	local hit = rules.Hits[self.index]
+	return if hit then self.start + hit.At else -math.huge
+end
+
+-- Another attack begins: this series is over, and the next hit is the first of a new one.
+function Series.Cut(self: Series)
+	self.index, self.sureIndex, self.isKept = 0, 0, false
+	for _, sent in self.waiting do
+		sent.isCut = true
+	end
+end
+
 -- The attributes of the server have changed; nil: its series is over, or was interrupted. Its answer belongs to the hit
 -- that was sent as long before it as the answer took to come back. True for a hit that this client did not ask for.
 function Series.Confirm(self: Series, index: number?, start: number?, now: number): boolean
@@ -126,6 +140,9 @@ function Series.Confirm(self: Series, index: number?, start: number?, now: numbe
 		if gap < least then
 			best, least = i, gap
 		end
+	end
+	if best > 0 and self.waiting[best].isCut then
+		self.sureIndex = 0
 	end
 	for _ = 1, best do
 		table.remove(self.waiting, 1)

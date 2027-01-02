@@ -107,17 +107,20 @@ def added(a, b):
     return out
 
 def expected(root):
-    """What src/ asks for: {path: (class, source or None)}."""
+    """What src/ asks for: {path: (class, source or None, properties of its meta.json)}."""
     sys.path.insert(0, HERE); import sourcemap; sourcemap.ROOT, sourcemap.SRC = root, os.path.join(root, "src"); out = {}
     def walk(nodes, at):
         for n in nodes:
-            p = at + "." + n["name"]; f = next((f for f in n.get("filePaths", []) if f.endswith(".luau")), None); out[p] = (n["className"], open(os.path.join(root, f), "rb").read() if f else None); walk(n["children"], p)
+            p = at + "." + n["name"]; f = next((f for f in n.get("filePaths", []) if f.endswith(".luau")), None); meta = next((f for f in n.get("filePaths", []) if f.endswith(".json")), None)
+            out[p] = (n["className"], open(os.path.join(root, f), "rb").read() if f else None, json.load(open(os.path.join(root, meta), encoding="utf-8")).get("properties", {}) if meta else {}); walk(n["children"], p)
     for k, kids in sourcemap.tree().items(): walk(kids, ".".join(sourcemap.SERVICES[k]))
     return out
 def against_sources(found, want):
     for p in sorted(set(found) | set(want)):
         if not check(p in found, f"{p} is in src/ but not in the place (built before the last change?)") or not check(p in want, f"{p} is in the place but not in src/"): continue
         check(found[p]["cls"] == want[p][0], f"{p}: class {found[p]['cls']} instead of {want[p][0]}"); source = found[p]["values"].get("Source", (0, None))[1]; check(source == want[p][1], f"{p}: source differs from the file")
+        for k, v in want[p][2].items():
+            if isinstance(v, (str, bool)) and k != "Enabled": check(found[p]["values"].get(k) == ((1, v.encode()) if isinstance(v, str) else (2, bytes([v]))), f"{p}: {k} is not {v!r}")
         if found[p]["cls"] in ("Script", "LocalScript"): v = found[p]["values"]; flags = " ".join(f"{k}={v[k][1].hex().lstrip('0') or 0}" for k in ("Disabled", "RunContext"))
         elif found[p]["cls"] == "Tool": v = found[p]["values"]; flags = " ".join(f"{k}={(x.decode() if t == 1 else x.hex().lstrip('0') or 0)!s}" for k, (t, x) in sorted(v.items()) if k not in ("Name", "UniqueId", "HistoryId", "SourceAssetId"))
         else: flags = ""
@@ -135,7 +138,7 @@ def with_lune(a, b, want):
     for x in list(res["differences"] or [])[:20]: check(False, "lune: " + x)
     check(res["differenceCount"] == 0, f"lune: {res['differenceCount']} differences"); check(res["instances"] == len(a.order), f"lune compared {res['instances']} instances instead of {len(a.order)}")
     got = {x["path"]: x for x in res["added"]}; check(set(got) == set(want), f"lune: added instances differ from src/: {sorted(set(got) ^ set(want))[:5]}"); scripts = 0
-    for p, (cname, source) in want.items():
+    for p, (cname, source, _) in want.items():
         if p not in got: continue
         check(got[p]["class"] == cname, f"lune: class of {p}")
         if source is not None: scripts += 1; check(got[p].get("source", "").encode() == source, f"lune: source of {p} differs from the file")

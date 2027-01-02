@@ -14,6 +14,7 @@ local Config = require(script.Parent.Config)
 local Timeline = require(script.Parent.Timeline)
 local Poses = require(script.Parent.Poses)
 local Strikes = require(script.Parent.Strikes)
+local KongGun = require(script.Parent.Attacks.KongGun)
 
 local Rig = {}
 Rig.__index = Rig
@@ -47,7 +48,21 @@ local HEEL, BALL, TOES = v(0, -0.26, 0.22), v(0, -0.26, -0.45), v(0, -0.27, -0.7
 local MOUTH = v(0.1, 5.7, -1.86)
 local FOREARM = 0.72 -- thickness of the forearm at its final size
 local FIST_LENGTH = 0.95 -- wrist to the middle of the fist
+local SUNK = 0.35 -- an arm this short or shorter, as a share of its length, is completely rammed into itself
+local RAMMED = { Wide = 0.95, Long = 0.25, Root = 0.3 } -- what it gains then: the fist across and along the arm, the upper arm
+local THINNING = 0.2 -- a stretched arm loses little: twice as long, it is 13 % thinner
+local STIFF = 1.3 -- from this length on, it does not lag behind the body any more: it is perfectly straight
 local LIFT: { [string]: number } = { Right = 0.0148, Left = 0.9313 } -- how much each shoulder was modelled raised, 0 to 1
+
+local SWINGS = { "RArm", "RFore", "LArm", "LFore" }
+local STRIKE_MELT, STOP_MELT = 0.08, 0.2 -- seconds: what is left of the movement before a hit, and of an attack that was interrupted
+local WAITING = 0.3 -- phase of the bounce, 0 to 1, at which it waits while an attack hides it, until it is time to come down
+
+-- The special attacks, by id of Config.Attacks. Seconds after the start: it covers the whole body, his toes are back on the ground.
+type Attack = { apply: (age: number, pose: Poses.Pose) -> boolean, enter: number, land: number }
+local ATTACKS: { [string]: Attack } = {
+	KongGun = { apply = KongGun.apply, enter = Config.Attacks.KongGun.Enter, land = Config.Attacks.KongGun.Land },
+}
 
 -- ------------------------------------------------------------------ small maths
 local function frame(a: Vector3): CFrame -- (lean forward, turn left, tilt right) in degrees
@@ -64,6 +79,21 @@ local function swing(a: Vector3, b: Vector3): CFrame
 	local c = a:Cross(b)
 	local k = 1 / math.sqrt(c:Dot(c) + w * w)
 	return CFrame.new(0, 0, 0, c.X * k, c.Y * k, c.Z * k, w * k)
+end
+
+-- The same as an axis whose length is the angle: it can be taken in part, so that an arm swings round evenly instead of rushing through
+-- the middle of its way.
+local function arc(a: Vector3, b: Vector3): Vector3
+	local across, along = a.Unit:Cross(b.Unit), a.Unit:Dot(b.Unit)
+	local s = across.Magnitude
+	if s < 1e-4 then
+		return if along > 0 then Vector3.zero else a:Cross(if math.abs(a.Unit.X) < 0.8 then v(1, 0, 0) else v(0, 1, 0)).Unit * math.pi
+	end
+	return across * (math.atan2(s, along) / s)
+end
+local function swung(a: Vector3, by: Vector3): Vector3
+	local angle = by.Magnitude
+	return if angle < 1e-5 then a else CFrame.fromAxisAngle(by / angle, angle):VectorToWorldSpace(a)
 end
 
 -- Axes of a limb that bends like a hinge: y along the limb, x across.
@@ -257,15 +287,18 @@ export type Rig = typeof(setmetatable(
 		springs: { [string]: Spring },
 		grown: { torso: number, rightArm: number, leftArm: number, rightFist: number, leftFist: number, legs: number },
 		pose: Poses.Pose, -- what the body shows
-		calm: Poses.Pose, -- the same without the running hit
+		calm: Poses.Pose, -- the same without the running hit or attack
 		other: Poses.Pose,
 		gap: Poses.Pose,
 		gapAge: number,
 		strike: number, -- hit that is running, 1 to 4; 0: none
-		strikeAge: number,
-		strikeGap: Poses.Pose, -- what the body did before the hit, melting away
+		attack: string, -- special attack that is running, "": none; never together with a hit
+		strikeAge: number, -- of the hit or of the attack
+		strikeGap: Poses.Pose, -- what the body showed before the hit or the attack began or was stopped, melting away
 		strikeGapAge: number,
 		strikeGapFrom: number,
+		strikeMelt: number, -- seconds it takes
+		strikeSwing: boolean, -- the arms swing round meanwhile: an attack is further from what he was doing than a hit
 		mode: string,
 		beat: number,
 		phase: number, -- of the bounce: a whole number at each touch of the ground
@@ -401,10 +434,13 @@ function Rig.new(template: Model, character: Model): Rig?
 		gap = Poses.new(),
 		gapAge = math.huge,
 		strike = 0,
+		attack = "",
 		strikeAge = 0,
 		strikeGap = Poses.new(),
 		strikeGapAge = math.huge,
 		strikeGapFrom = 0,
+		strikeMelt = STRIKE_MELT,
+		strikeSwing = false,
 		mode = "",
 		beat = 0,
 		phase = 0.4, -- who is already transformed when we meet him hangs in the air
@@ -538,12 +574,34 @@ function Rig._swell(self: Rig, prefix: string, width: number, depth: number, shi
 	end
 end
 
+-- The fist, and the ball that it becomes when the arm is rammed into it (sunk = 1). The wrist swells, and the knuckles, which share their
+-- weight with the fourth bone, are drawn in by half a turn of this one about the arm: a round mass with the fist flush at its end.
+function Rig._fist(self: Rig, side: string, size: number, sunk: number)
+	local ring = self.rings[side .. "Fist"]
+	if not ring then
+		return
+	end
+	local axis, base = self.dirs[side .. "Fore"], self.skin[ring.centre]
+	local wide, long = size * (1 + RAMMED.Wide * sunk), size * (1 + RAMMED.Long * sunk)
+	for i, name in ring.names do
+		local arm = ring.arms[i]
+		local along = axis * arm:Dot(axis)
+		self.skin[name] = base * CFrame.new(along * (long - 1) + (arm - along) * (wide - 1))
+	end
+	if sunk > 0 then
+		local last = ring.names[4]
+		self.skin[last] *= CFrame.new(ring.middle) * CFrame.fromAxisAngle(axis, math.pi * sunk) * CFrame.new(-ring.middle)
+	end
+end
+
 function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vector3)
 	local rest, skin, dirs, pose, points = self.rest, self.skin, self.dirs, self.pose, self.points
 	local right = side == "Right"
 	local upper: Vector3 = if right then pose.RArm else pose.LArm
 	local fore: Vector3 = if right then pose.RFore else pose.LFore
 	local twist: Vector3 = if right then pose.RTwist else pose.LTwist
+	local reach: Vector3 = if right then pose.RReach else pose.LReach
+	lag *= 1 - smooth(1, STIFF, reach.X)
 	upper = (upper.Unit + lag * 0.5).Unit
 	fore = (fore.Unit + lag).Unit
 	-- the shoulder goes up with the arm, and stays where it was modelled when the arm is as it was modelled
@@ -578,18 +636,23 @@ function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vec
 		foreTurn = CFrame.fromAxisAngle(fore, rad(twist.Y)) * hinge(fore, across) * hinge(dirs.LeftFore, dirs.LeftElbow):Inverse()
 	end
 	local name = side .. "UpperArm"
-	skin[name] = about(shoulder, upperTurn, rest[name])
-	local elbow = skin[name] * rest[side .. "LowerArm"]
-	local low = about(elbow, foreTurn, rest[side .. "LowerArm"])
-	skin[side .. "LowerArm"] = low
-	skin[side .. "Hand"] = low
+	local a, b = rest[side .. "LowerArm"] - rest[name], rest[side .. "Hand"] - rest[side .. "LowerArm"]
 	local grown = self.grown
-	local fist = (if right then grown.rightFist * pose.Fists.X else grown.leftFist * pose.Fists.Y)
-	self:_swell(side .. "ArmVolume", if right then grown.rightArm * pose.Arms.X else grown.leftArm * pose.Arms.Y, if right then grown.rightArm * pose.Arms.X else grown.leftArm * pose.Arms.Y, Vector3.zero)
-	self:_swell(side .. "Fist", fist, fist, Vector3.zero)
+	local long = (a.Magnitude * reach.X + b.Magnitude * reach.Y) / (a.Magnitude + b.Magnitude)
+	local sunk = smooth(1, SUNK, long)
+	local thick = if long < 1 then 1 + RAMMED.Root * sunk else long ^ -THINNING
+	thick *= if right then grown.rightArm * pose.Arms.X else grown.leftArm * pose.Arms.Y
+	local fist = if right then grown.rightFist * pose.Fists.X else grown.leftFist * pose.Fists.Y
+	skin[name] = about(shoulder, upperTurn, rest[name])
+	local elbow = shoulder + upperTurn * (a * reach.X)
+	local low = about(elbow, foreTurn, rest[side .. "LowerArm"])
+	local hand = low + foreTurn * (b * (reach.Y - 1))
+	skin[side .. "LowerArm"], skin[side .. "Hand"] = low, hand
+	self:_swell(side .. "ArmVolume", thick, thick, a * (0.5 * (reach.X - 1)))
+	self:_fist(side, fist, sunk)
 	points[side .. "Shoulder"] = shoulder
 	points[side .. "Elbow"] = elbow
-	points[side .. "Fist"] = low * rest[side .. "Hand"] + fore * (FIST_LENGTH * fist)
+	points[side .. "Fist"] = hand * rest[side .. "Hand"] + fore * (FIST_LENGTH * fist)
 end
 
 function Rig._leg(self: Rig, side: string, hips: CFrame, lift: Vector3, lag: Vector3)
@@ -765,7 +828,7 @@ function Rig.Transformation(self: Rig, t: number, dt: number)
 	end
 	t = clamp(t, 0, Timeline.DURATION)
 	self.mode = "Transformation"
-	self.strike, self.strikeGapAge = 0, math.huge
+	self.strike, self.attack, self.strikeGapAge = 0, "", math.huge
 	if t < Timeline.DURATION then
 		self.phase, self.force = Poses.phase(t), 0
 	end
@@ -796,41 +859,78 @@ function Rig._switch(self: Rig, mode: string)
 	self.mode = mode
 end
 
--- Hit 1 to 4 of the basic attack, already `age` seconds old. It lies over whatever the body does and ends by itself; the hit before it,
--- if it was still running, melts away.
+-- Starts a hit, an attack, or nothing, over whatever the body does. What it shows now melts away in `melt` seconds.
+function Rig._begin(self: Rig, strike: number, attack: string, age: number, melt: number)
+	self.strike, self.attack, self.strikeAge = strike, attack, age
+	self.strikeGapAge, self.strikeGapFrom, self.strikeMelt, self.strikeSwing = 0, 0, melt, strike == 0
+	Poses.copy(self.pose, self.strikeGap)
+end
+
+-- Hit 1 to 4 of the basic attack, already `age` seconds old. It ends by itself.
 function Rig.Strike(self: Rig, index: number, age: number)
 	if self.dead or self.mode == "Transformation" or not Config.Strike.Hits[index] then
 		return
 	end
-	self.strike, self.strikeAge = index, age
-	self.strikeGapAge, self.strikeGapFrom = 0, 0
-	Poses.copy(self.pose, self.strikeGap)
+	self:_begin(index, "", age, STRIKE_MELT)
 end
 
-local STRIKE_MELT = 0.08 -- seconds
-function Rig._strike(self: Rig, dt: number)
-	local pose, gap = self.pose, self.strikeGap
-	Poses.copy(self.calm, pose)
-	if self.strike > 0 and Strikes.apply(self.strike, max(self.strikeAge, 0), pose) then
-		self.strike = 0
+-- Special attack of Config.Attacks, already `age` seconds old. It ends by itself too.
+function Rig.Attack(self: Rig, id: string, age: number)
+	local attack = ATTACKS[id]
+	if self.dead or self.mode == "Transformation" or not attack then
+		return
 	end
-	if self.strikeGapAge < STRIKE_MELT then
+	self:_begin(0, id, age, attack.enter)
+end
+
+-- It was interrupted: the body goes back to what it does without it.
+function Rig.StopAttack(self: Rig)
+	if self.dead or self.attack == "" then
+		return
+	end
+	self:_begin(0, "", math.huge, STOP_MELT)
+end
+
+function Rig._strike(self: Rig, dt: number)
+	local pose, gap, melt = self.pose, self.strikeGap, self.strikeMelt
+	local age = max(self.strikeAge, 0)
+	Poses.copy(self.calm, pose)
+	if self.strike > 0 and Strikes.apply(self.strike, age, pose) then
+		self.strike = 0
+	elseif self.attack ~= "" and ATTACKS[self.attack].apply(age, pose) then
+		self.attack = ""
+	end
+	if self.strikeGapAge < melt then
+		local trunk, limbs = frame(pose.Chest), if self.strikeSwing then SWINGS else {}
 		if self.strikeGapAge == 0 then
+			local before = frame(gap.Chest)
 			for _, name in Poses.Names do
 				gap[name] -= pose[name]
 			end
 			for _, name in { "Hips", "Chest", "Head" } do -- the shortest way round, after a hit that turns him around
 				gap[name] -= v(0, 360 * math.round(gap[name].Y / 360), 0)
 			end
+			for _, name in limbs do
+				gap[name] = arc(trunk:VectorToObjectSpace(pose[name]), before:VectorToObjectSpace(gap[name] + pose[name]))
+			end
 		end
 		self.strikeGapAge += dt
-		if self.strikeGapFrom == 0 and self.strikeAge < STRIKE_MELT then -- a hit that starts now begins from the pose it finds, without a frame of falling back
+		if self.strikeGapFrom == 0 and self.strikeAge < melt then -- a hit that starts now begins from the pose it finds, without a frame of falling back
 			self.strikeGapFrom = self.strikeGapAge
 		end
-		local left = (1 - smooth(0, STRIKE_MELT, self.strikeGapAge)) / max(1 - smooth(0, STRIKE_MELT, self.strikeGapFrom), 0.1)
+		local left = (1 - smooth(0, melt, self.strikeGapAge)) / max(1 - smooth(0, melt, self.strikeGapFrom), 0.1)
 		for _, name in Poses.Names do
-			pose[name] += gap[name] * left
+			if not table.find(limbs, name) then
+				pose[name] += gap[name] * left
+			end
 		end
+		for _, name in limbs do -- carried by the trunk, so that they go round it and not through it
+			pose[name] = frame(pose.Chest):VectorToWorldSpace(swung(trunk:VectorToObjectSpace(pose[name]), gap[name] * left))
+		end
+		-- the bounce may come down before the rest has melted: the ground stops the feet
+		local calm = self.calm
+		local under = min(calm.Air.Y + min(calm.RFoot.Y, calm.LFoot.Y), 0) - (pose.Air.Y + min(pose.RFoot.Y, pose.LFoot.Y))
+		pose.Air += v(0, max(under, 0), 0)
 	end
 end
 
@@ -889,6 +989,10 @@ function Rig._move(self: Rig, dt: number, motion: Motion)
 		local pace = tuning.IdlePeriod + (Poses.pace(speed, run) - tuning.IdlePeriod) * walking
 		local before = math.floor(self.phase)
 		self.phase = if touched then before + 1 else self.phase + dt / pace -- a landing is a touch like the others
+		local attack = ATTACKS[self.attack]
+		if attack and not touched and self.strikeAge > attack.enter and self.strikeAge < attack.land then
+			self.phase = before + max(1 - (attack.land - self.strikeAge) / pace, WAITING) -- both come down at the same time
+		end
 		if math.floor(self.phase) > before then
 			self.landed += 1
 			self.force = if touched then self.force else 0

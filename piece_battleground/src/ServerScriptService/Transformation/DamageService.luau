@@ -45,8 +45,9 @@ function DamageService.canHit(attacker: Player?, target: Model): boolean
 	return DamageService.isEnemy(attacker, target) and target:FindFirstChildOfClass("ForceField") == nil
 end
 
--- True when no solid scenery stands between two points. Characters never count as walls.
-function DamageService.clearLine(from: Vector3, to: Vector3, ignore: { Instance }?): boolean
+-- The first solid scenery from one point to another, met by a ray, or by an upright plate of this size that is pushed
+-- along the way. Characters never count as walls.
+function DamageService.firstWall(from: Vector3, to: Vector3, plate: Vector3?, ignore: { Instance }?): RaycastResult?
 	local skipped: { Instance } = if ignore then table.clone(ignore) else {}
 	for _, player in Players:GetPlayers() do
 		if player.Character then
@@ -61,7 +62,16 @@ function DamageService.clearLine(from: Vector3, to: Vector3, ignore: { Instance 
 	params.FilterDescendantsInstances = skipped
 	params.RespectCanCollide = true
 	params.IgnoreWater = true
-	return Workspace:Raycast(from, to - from, params) == nil
+	local way = to - from
+	if plate then
+		return Workspace:Blockcast(CFrame.lookAlong(from, way), plate, way, params)
+	end
+	return Workspace:Raycast(from, way, params)
+end
+
+-- True when no solid scenery stands between two points.
+function DamageService.clearLine(from: Vector3, to: Vector3, ignore: { Instance }?): boolean
+	return DamageService.firstWall(from, to, nil, ignore) == nil
 end
 
 -- Returns true when health was removed.

@@ -469,6 +469,47 @@ do
 	play(0.2, go(0, 0))
 	check("a hit that is already over leaves nothing", rig.strike == 0 and away() < 1e-4)
 
+	-- the lengths of the arms: the bones of the limb keep their order and carry the whole mesh of the arm
+	play(0.3, go(0, 0))
+	local function stretched(reach: Vector3)
+		rig._strike = function(self)
+			for name, x in self.calm do self.pose[name] = x end
+			self.pose.RReach, self.pose.LReach = reach, reach
+		end
+		rig:Transformed(0, still())
+		rig._strike = nil
+		local out = {}
+		for _, side in { "Right", "Left" } do
+			local p, rest = rig.points, rig.rest
+			local function at(bone) return rig.skin[side .. bone] * rest[side .. bone] end
+			local a, b = (rest[side .. "LowerArm"] - rest[side .. "UpperArm"]).Magnitude, (rest[side .. "Hand"] - rest[side .. "LowerArm"]).Magnitude
+			local way = (p[side .. "Elbow"] - p[side .. "Shoulder"]).Unit
+			local muscles = Vector3.zero
+			for i = 1, 3 do muscles += rig.skin[side .. "ArmVolume" .. i] * rest[side .. "ArmVolume" .. i] / 3 end
+			table.insert(out, {
+				upper = (p[side .. "Elbow"] - p[side .. "Shoulder"]).Magnitude / a,
+				fore = (at("Hand") - at("LowerArm")).Magnitude / b,
+				joined = (at("LowerArm") - p[side .. "Elbow"]).Magnitude + (at("UpperArm") - p[side .. "Shoulder"]).Magnitude,
+				fist = (p[side .. "Fist"] - p[side .. "Elbow"]).Magnitude - (at("Hand") - at("LowerArm")).Magnitude,
+				middle = (muscles - p[side .. "Shoulder"]):Dot(way) / a,
+				thick = (rig.skin[side .. "ArmVolume1"] * rest[side .. "ArmVolume1"] - rig.skin[side .. "ArmVolume2"] * rest[side .. "ArmVolume2"]).Magnitude,
+				wide = (rig.skin[side .. "Fist1"] * rest[side .. "Fist1"] - rig.skin[side .. "Fist2"] * rest[side .. "Fist2"]).Magnitude,
+			})
+		end
+		return out
+	end
+	local normal, long, sunk = stretched(Vector3.new(1, 1, 0)), stretched(Vector3.new(1.7, 1.7, 0)), stretched(Vector3.new(0.3, 0.22, 0))
+	local exact, joined, order = 0, 0, true
+	for side = 1, 2 do
+		exact = math.max(exact, math.abs(long[side].upper - 1.7), math.abs(long[side].fore - 1.7), math.abs(sunk[side].upper - 0.3), math.abs(sunk[side].fore - 0.22))
+		joined = math.max(joined, long[side].joined, sunk[side].joined, math.abs(long[side].fist - normal[side].fist), math.abs(sunk[side].fist - normal[side].fist))
+		order = order and math.abs(long[side].middle - normal[side].middle - 0.35) < 0.02 and math.abs(sunk[side].middle - normal[side].middle + 0.35) < 0.02
+	end
+	check("the arms take the lengths of the pose, the joints stay together", exact < 1e-3 and joined < 1e-3, string.format("%.5f, %.5f", exact, joined))
+	check("the muscles slide with them", order, string.format("%.2f of the upper arm, %.2f stretched, %.2f sunk", normal[1].middle, long[1].middle, sunk[1].middle))
+	check("a stretched arm is only a little thinner, a sunken one is a ball", long[1].thick / normal[1].thick > 0.85 and long[1].thick < normal[1].thick and sunk[1].wide / normal[1].wide > 1.4,
+		string.format("%.2f of the arm, %.2f of the fist", long[1].thick / normal[1].thick, sunk[1].wide / normal[1].wide))
+
 	local camera = mock.workspace.CurrentCamera
 	camera.CFrame = CFrame.new(0, 0, 4000)
 	local solved = 0
@@ -563,6 +604,7 @@ do
 	local function importEffects()
 		local model = mock.new("Model", { Name = "transformation_fx", Parent = mock.workspace })
 		mock.new("MeshPart", { Name = "FX_Ring", Parent = model })
+		mock.new("MeshPart", { Name = "FX_Fold", DoubleSided = true, Parent = model })
 		mock.new("MeshPart", { Name = "TEX_White", TextureContent = image(900), Parent = model })
 	end
 	local function run()
@@ -599,6 +641,12 @@ do
 		if item.ClassName == "MeshPart" then item.Parent = inner end
 	end
 	local report, text = run()
+	local absent, unsaid = text:match("absents du fichier importé : ([^\n]+)") or "", {}
+	for name in fs.readFile("assets/transformation_fx.fbx"):gmatch("([%w_]+)%z\1ModelS....Mesh") do
+		if not absent:find(name, 1, true) and name ~= "FX_Ring" and name ~= "FX_Fold" and name ~= "TEX_White" then table.insert(unsaid, name) end
+	end
+	check("installation: every effect of the file that did not come is named", #absent > 0 and #unsaid == 0, table.concat(unsaid, ", "))
+	check("installation: the contour of the folds keeps one side", home:FindFirstChild("FX_Fold", true).DoubleSided == false)
 	local count, stored = fighters()
 	check("installation: an import 100 times too small gets its real size", report.ok and text:find("taille corrigée", 1, true) ~= nil and near(height(stored), 9.38, 0.01), table.concat(report.errors, " | "))
 	local still, hand, paint = play(stored)

@@ -18,7 +18,7 @@ Scarf.__index = Scarf
 -- size: thickness there. loose: how slowly this place follows, 1 = most.
 type Mark = { at: Vector3, isLow: boolean, size: number, loose: number }
 type Knot = { mark: Mark, at: Vector3, goal: Vector3, speed: Vector3 }
-type Lump = { shape: Meshes.Shape, share: number, size: number, turn: CFrame, phase: number, at: Vector3, thick: number, wide: number, long: number } -- wide, long: as drawn now
+type Lump = { shape: Meshes.Shape, share: number, size: number, turn: CFrame, phase: number, at: Vector3, thick: number, wide: number, long: number, give: number } -- wide, long: as drawn now. give: 0 to 1, out of the way of an arm
 type Fields = { kit: Kit.Kit, place: (string) -> Vector3, knots: { Knot }, lumps: { Lump }, clock: number, grown: number, isKnown: boolean }
 export type Scarf = typeof(setmetatable({} :: Fields, Scarf))
 
@@ -34,6 +34,8 @@ local SNAP = 14 -- studs: he was moved, not running
 local LOWEST = 0.35 -- studs between the floor and the smoke
 local DRAWN = 8.5 -- studs: diameter of a lump as it is drawn
 local CHANGE = 0.03 -- a lump is resized only when its size has changed by this share
+local GIVE, QUICK = 0.9, 20 -- share of its thickness that a lump gives up in front of an arm that attacks, and how fast, per second
+local ARM = 1 -- studs: half of the thickness of that arm
 local COVER = 0.56 -- of its thickness: a lump further than this from the next one is drawn out, so that the scarf never breaks into beads
 
 local function mark(x: number, y: number, z: number, size: number, loose: number, isLow: boolean?): Mark
@@ -87,7 +89,7 @@ function Scarf.new(kit: Kit.Kit, place: (string) -> Vector3): Scarf
 		local shape = kit:Shape(if i % 2 == 0 then "PuffA" else "PuffB", true)
 		if shape then
 			local turn = CFrame.Angles(random:NextNumber(-0.5, 0.5), random:NextNumber(-0.5, 0.5), random:NextNumber(-0.25, 0.25))
-			table.insert(lumps, { shape = shape, share = (i - 1) / count, size = random:NextNumber(0.86, 1.18) * (32 / count) ^ 0.35 * Config.Effects.ScarfSize / DRAWN, turn = turn, phase = random:NextNumber(0, 6.28), at = Vector3.zero, thick = 0, wide = 0, long = 0 })
+			table.insert(lumps, { shape = shape, share = (i - 1) / count, size = random:NextNumber(0.86, 1.18) * (32 / count) ^ 0.35 * Config.Effects.ScarfSize / DRAWN, turn = turn, phase = random:NextNumber(0, 6.28), at = Vector3.zero, thick = 0, wide = 0, long = 0, give = 0 })
 		end
 	end
 	return setmetatable({ kit = kit, place = place, knots = knots, lumps = lumps, clock = 0, grown = 0, isKnown = false } :: Fields, Scarf)
@@ -162,8 +164,29 @@ local function hide(lump: Lump)
 	end
 end
 
--- seen: 0 to 1, how much of it there is; it swells lump after lump from the shoulders. scale: of the body.
-function Scarf.Step(self: Scarf, dt: number, seen: number, scale: number, eye: Vector3, right: Vector3)
+-- How much a lump hides one of these places from the eye, 0 to 1.
+local function veil(lump: Lump, eye: Vector3, arm: { Vector3 }): number
+	local look = lump.at - eye
+	local far = look.Magnitude
+	if far < 0.1 then
+		return 1
+	end
+	look /= far
+	local nearest = math.huge
+	for _, place in arm do
+		local to = place - eye
+		local deep = to:Dot(look)
+		if deep > far - ARM then
+			nearest = math.min(nearest, (to - look * deep).Magnitude * far / deep)
+		end
+	end
+	local edge = lump.thick / 2 + ARM * 0.7
+	return 1 - smooth(edge, edge + 0.9, nearest)
+end
+
+-- seen: 0 to 1, how much of it there is; it swells lump after lump from the shoulders. scale: of the body. arm: places along an arm that
+-- attacks; the scarf gets out of its way.
+function Scarf.Step(self: Scarf, dt: number, seen: number, scale: number, eye: Vector3, right: Vector3, arm: { Vector3 }?)
 	self.clock += dt
 	self.grown = math.min(self.grown + dt / GROW, 1)
 	stepKnots(self, dt, scale, right)
@@ -177,6 +200,12 @@ function Scarf.Step(self: Scarf, dt: number, seen: number, scale: number, eye: V
 		lump.at, lump.thick = read(self, share)
 		local late = math.min(math.abs(share - 0.12), 1 - math.abs(share - 0.12)) * 1.1 -- 0.12: above the head
 		lump.thick *= scale * (1 + 0.07 * math.sin(self.clock * 1.3 + lump.phase)) * smooth(late, late + 0.45, self.grown) * seen * clear
+	end
+	for _, lump in lumps do
+		if arm or lump.give > 0.01 then
+			lump.give += ((if arm then veil(lump, eye, arm) else 0) - lump.give) * (1 - math.exp(-QUICK * dt))
+			lump.thick *= 1 - GIVE * lump.give
+		end
 	end
 	local across = UP:Cross(near) -- the right of the picture
 	for i, lump in lumps do

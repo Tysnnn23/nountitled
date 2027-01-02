@@ -24,6 +24,7 @@ PART, PARTS = [int(n) for n in sys.argv[5].split("/")]
 SAND, WOOD, PAINT, SHADOW = (0.72, 0.60, 0.40), (0.30, 0.17, 0.09), (0.85, 0.82, 0.74), (0.45, 0.35, 0.22)
 DOLL = {"Head": (0.80, 0.56, 0.40), "Hand": (0.80, 0.56, 0.40), "Arm": (0.20, 0.32, 0.55), "UpperTorso": (0.20, 0.32, 0.55)}
 TROUSERS = (0.10, 0.11, 0.15)
+BRICKS, JOINT = [(0.46, 0.33, 0.26), (0.52, 0.38, 0.30), (0.42, 0.30, 0.25)], (0.60, 0.54, 0.46)
 SUN = np.array([0.45, 0.8, 0.4]) / np.linalg.norm([0.45, 0.8, 0.4])
 FONTS = ("/usr/share/fonts/opentype/inter/Inter-SemiBold.otf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
 FONT = next((f for f in (os.environ.get("FONT"), *FONTS) if f and os.path.exists(f)), None)
@@ -109,17 +110,34 @@ def sand(material):
     link(next(n for n in tree.nodes if n.type == "EMISSION").inputs[0], ramp.outputs[0])
 
 
+def bricks(wall):
+    """A wall that faces the one who strikes it, in rows of bricks 4 studs long and 1.5 high."""
+    boxes, tall, wide = [(box(0, wall["top"] / 2, wall["z"] - 1.15, 2 * wall["half"], wall["top"], 2), JOINT)], 1.5, 4
+    for row in range(round(wall["top"] / tall)):
+        at = -wall["half"] - (row % 2) * wide / 2
+        n = row
+        while at < wall["half"] - 0.01:
+            low, high = max(at, -wall["half"]), min(at + wide, wall["half"])
+            boxes.append((box((low + high) / 2, (row + 0.5) * tall, wall["z"] - 1, high - low - 0.12, tall - 0.12, 2), BRICKS[n * 7 % 3]))
+            at, n = at + wide, n + 1
+    return boxes
+
+
 class Stage:
-    def __init__(self, doll, posts, count):
+    def __init__(self, doll, posts, count, wall=None, shirt=None):
         paint = flat(bpy.data.materials.new("paint"))
         if not posts:  # around the transformation; the outer ones stand at the edge of the aura (35 studs)
             angles = [(radius, turn + i * math.tau / 6) for i in range(6) for radius, turn in ((22, 0.9), (35, 0.37))]
             posts = [(radius * math.sin(a), radius * math.cos(a)) for radius, a in angles]
         # 6 studs high, one colour per stud
         solid("posts", [(box(x, n + 0.5, z, 0.7, 1, 0.7), PAINT if n % 2 else WOOD) for x, z in posts for n in range(6)], paint)
+        if wall:
+            solid("wall", bricks(wall), paint)
         boxes = []
         for name, matrix in doll.items():
             colour = next((c for key, c in DOLL.items() if key in name), TROUSERS)
+            if shirt and name.endswith(("Arm", "UpperTorso")):
+                colour = shirt
             boxes.append((np.array(matrix).reshape(3, 4), colour))
         self.dolls = [solid("doll", boxes, paint) for _ in range(count)]
         self.shadows = [self.shadow() for _ in range(count + 1)]
@@ -202,6 +220,8 @@ def main():
         data = json.load(file)
     numbered = list(enumerate(data["frames"]))[::int(os.environ.get("EACH", 1))][PART::PARTS]
     numbered = [(n, f) for n, f in numbered if not os.path.exists(os.path.join(FOLDER, f"{n:05d}.png"))]  # goes on where it stopped
+    if not numbered:  # fewer pictures than processes, or all drawn before
+        return
     os.makedirs(FOLDER, exist_ok=True)
     work = os.path.join(FOLDER, f"part{PART}")
     current, calmed = {}, set()
@@ -216,7 +236,7 @@ def main():
     def shoot(**_):
         scene, frame = bpy.context.scene, current["frame"]
         if "stage" not in current:
-            current["stage"] = Stage(data["doll"], data["posts"], len(frame["dolls"]))
+            current["stage"] = Stage(data["doll"], data["posts"], len(frame["dolls"]), data.get("wall"), data.get("shirt"))
             sand(bpy.data.objects["fx"].data.materials[0])
             scene.camera.data.clip_end = 2000
             scene.render.resolution_x, scene.render.resolution_y = WIDTH, HEIGHT
