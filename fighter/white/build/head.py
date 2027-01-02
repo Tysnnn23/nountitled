@@ -384,7 +384,7 @@ def eyeballs():
         P[:, 1] += .0135 - .0095 * np.clip(1 - rr ** 2, 0, 1)
         P0 = front(f, ctr[0] * side, ctr[1])[0]
         F = grid_faces(na, nr, True)
-        F += cap_faces(0, na, False)
+        F += cap_faces(0, na, True)
         # back face so the piece is closed
         back = P + [0, .03, 0]
         n = len(P)
@@ -392,7 +392,7 @@ def eyeballs():
         Fb = [tuple(i + n for i in q_[::-1]) for q_ in F]
         rim = [(off, off + 1) for off in range((nr - 1) * na, nr * na)]
         rim = [((nr - 1) * na + i, (nr - 1) * na + (i + 1) % na) for i in range(na)]
-        Fr = [(b_, a_, a_ + n, b_ + n) for a_, b_ in rim]
+        Fr = [(a_, b_, b_ + n, a_ + n) for a_, b_ in rim]
         F = F + Fb + Fr
         # planar UV centred on the pupil
         px, pz = .126 * side, 4.190
