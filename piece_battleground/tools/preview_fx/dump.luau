@@ -1,6 +1,9 @@
 -- Plays the real effects with the real body outside Roblox and writes what is visible at some instants (see preview.sh).
---   lune run tools/preview_fx/dump.luau <out.json> <times, e.g. "1.1 3.5 8.2 r1 10"> [quality] [camera]       r0.2 = 0.2 s after the revert
+--   lune run tools/preview_fx/dump.luau <out.json> <instants> [quality] [camera]
+-- instants, in order: "3.5" = seconds since the start; "2:0.16" = 0.16 s after the start of hit 2 of the basic attack (an enemy stands in
+-- front and takes the blow); "r0.2" = 0.2 s after the revert.
 -- camera: "player" follows CameraRig.luau from behind the shoulder (default), "left" the same from the other shoulder, or "x,y,z".
+-- RUN = studs per second forward once transformed. FPS = 60.
 local fs = require("@lune/fs")
 local luau = require("@lune/luau")
 local process = require("@lune/process")
@@ -12,6 +15,7 @@ local Vector3, CFrame = roblox.Vector3, World.CFrame
 
 local out, list, quality = process.args[1], process.args[2] or "1.1 3.5 6 8.3", tonumber(process.args[3]) or 3
 local view = process.args[4] or "player"
+local run, fps = tonumber(process.env.RUN or "0"), tonumber(process.env.FPS or "60")
 local skeleton = process.env.FIGHTER_SKELETON or "/tmp/claude-0/s/791550625914/scratchpad/work/assets/skeleton.json"
 local Rig = Body.load("src/ReplicatedStorage/Transformation")("Rig")
 local model, info = Body.fighter(skeleton, { joints = true })
@@ -25,8 +29,16 @@ if not process.env.BARE then
 	world.import(false)
 end
 local fx = world.Fx.new({ character = world.character, root = world.root, rig = nil, isLocal = true, quality = quality })
+local hits = world.Config.Strike.Hits
 
--- The camera ----------------------------------------------------------------------------------------------------------------
+-- The player moves: both bodies, then the camera -----------------------------------------------------------------------------
+local place = Vector3.zero
+local function walk(step, speed)
+	place += Vector3.new(0, 0, -step)
+	world.root.CFrame = CFrame.new(place + Vector3.new(0, 3, 0))
+	world.root._data.AssemblyLinearVelocity = Vector3.new(0, 0, -speed)
+	avatar.HumanoidRootPart.CFrame = world.root.CFrame
+end
 local shared = { WaitForChild = function()
 	return { Config = world.Config, Timeline = world.Timeline }
 end }
@@ -46,11 +58,15 @@ end
 local function shoot(t)
 	local camera = world.camera
 	if #fixed == 3 then
-		camera.CFrame, camera.FieldOfView = CFrame.lookAt(Vector3.new(fixed[1], fixed[2], fixed[3]), Vector3.new(0, 5, 0)), tonumber(process.env.FOV or "45")
+		camera.CFrame, camera.FieldOfView = CFrame.lookAt(place + Vector3.new(fixed[1], fixed[2], fixed[3]), place + Vector3.new(0, 5, 0)), tonumber(process.env.FOV or "45")
 		return
 	end
 	local focus = Vector3.new(0, 4.5 + world.Config.Look.CameraHeight * world.Timeline.smooth(6, 8.2, t), 0)
 	local plain = CFrame.lookAt(Vector3.new(if view == "left" then -4 else 4, 8, 12), focus)
+	if t > 9 then
+		camera.CFrame, camera.FieldOfView = plain + place, 70
+		return
+	end
 	local yaw = math.atan2(-plain.LookVector.X, -plain.LookVector.Z)
 	local shot = CameraRig.shot(t, 0, math.pi)
 	camera.CFrame = CameraRig.blend(plain, focus, CFrame.new(), (CameraRig.near(yaw)), shot, 1)
@@ -59,6 +75,7 @@ end
 
 -- The film --------------------------------------------------------------------------------------------------------------------
 local frames = {}
+local enemy = nil
 local function write(label, isSeen)
 	local frame = world.dump()
 	local clear = {}
@@ -67,15 +84,58 @@ local function write(label, isSeen)
 	end
 	frame.label, frame.bones, frame.clear, frame.seen, frame.at = label, Body.matrices(rig.model, info), clear, isSeen and rig.present, { 0, 0, 0 }
 	frame.edge = { contour.Color.R, contour.Color.G, contour.Color.B }
+	if enemy then -- an avatar: legs, trunk, head
+		for _, box in { { 2, 1, 0, 2, 2, 0.25, 0.3, 0.5 }, { 2, 3, 0, 4, 2, 0.75, 0.2, 0.2 }, { 1.2, 4.6, 0, 1.2, 1.2, 0.9, 0.72, 0.5 } } do
+			table.insert(frame.parts, { name = "Enemy", frame = { CFrame.new(enemy + Vector3.new(0, box[2], 0)):GetComponents() }, size = { box[4], box[5], 1 }, color = { box[6], box[7], box[8] }, alpha = 1 })
+		end
+	end
 	table.insert(frames, frame)
 end
-local dt, t, revert = 1 / 60, 0, nil
+local dt, t, revert, hit, age = 1 / fps, 0, nil, 0, 0
+local function tick()
+	t += dt
+	local hitting = hits[hit]
+	local speed = if t < 9 then 0 elseif hitting and age < world.Config.Strike.LungeTime then hitting.Lunge else run
+	walk(speed * dt, speed)
+	shoot(t)
+	if t >= 1 and t - dt < 1 then
+		fx:SetRig(rig)
+	end
+	if t < 9 then
+		rig:Transformation(t, dt)
+		fx:Transformation(t, dt)
+	else
+		rig:Transformed(dt, { speed = speed, forward = speed, right = 0, vertical = 0, grounded = true })
+		fx:Transformed(dt)
+	end
+	if hitting then
+		if enemy and age < hitting.At and age + dt >= hitting.At then
+			fx:Impact(enemy + Vector3.new(0, 3, 0), hit)
+		end
+		age += dt
+	end
+	world.step(dt)
+end
 for word in string.gmatch(list, "%S+") do
+	local index, late = string.match(word, "^(%d):([%d.]+)$")
 	local wanted = tonumber((string.gsub(word, "r", "")))
-	if string.sub(word, 1, 1) == "r" then
+	if index then
+		if tonumber(index) ~= hit then
+			while t < 10.2 or hit > 0 and age < hits[hit].Length do
+				tick()
+			end
+			hit, age = tonumber(index), 0
+			rig:Strike(hit, 0)
+			fx:Strike(hit, 0)
+			enemy = place + Vector3.new(0, 0, -hits[hit].Lunge * world.Config.Strike.LungeTime - 8)
+		end
+		while age < tonumber(late) do
+			tick()
+		end
+	elseif string.sub(word, 1, 1) == "r" then
 		if not revert then
 			revert = 0
-			fx:Revert(CFrame.new(0, 3, 0))
+			fx:Revert(world.root.CFrame)
 		end
 		while revert < wanted do
 			revert += dt
@@ -85,19 +145,7 @@ for word in string.gmatch(list, "%S+") do
 		end
 	else
 		while t < wanted do
-			t += dt
-			shoot(t)
-			if t >= 1 and t - dt < 1 then
-				fx:SetRig(rig)
-			end
-			if t < 9 then
-				rig:Transformation(t, dt)
-				fx:Transformation(t, dt)
-			else
-				rig:Transformed(dt, { speed = 0, forward = 0, right = 0, vertical = 0, grounded = true })
-				fx:Transformed(dt)
-			end
-			world.step(dt)
+			tick()
 		end
 	end
 	write(word, not revert or revert < 0.2)

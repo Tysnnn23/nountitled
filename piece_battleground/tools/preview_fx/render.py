@@ -46,6 +46,7 @@ for f in json.load(open(dump))["frames"]:
         if "frame" not in s: continue
         p, R = frameof(s["frame"]); size = A(s["size"])
         if s["name"] == "Decal": quad(p, R[:, 0] * size[0] / 2, R[:, 2] * -size[2] / 2, material(s["texture"], (1, 1, 1), s["alpha"])); continue
+        if s["name"] == "Enemy": add((A([(x, y, z) for x in (-.5, .5) for y in (-.5, .5) for z in (-.5, .5)]) * size) @ R.T + p, [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)], [(0, 0)] * 24, material(None, s["color"], 1)); continue
         V, F, uv, sm = SHAPES[s["name"]]; rock = s["name"].startswith("Rock"); smoke = s["name"].startswith("Puff")
         add((V * size) @ R.T + p, F, uv, material("TEX_Tones" if smoke or rock else None, s["color"], s["alpha"], True))
     for b in f["beams"]:
@@ -54,6 +55,7 @@ for f in json.load(open(dump))["frames"]:
         V = np.concatenate([P - S, P + S]); F = [(i, n + 1 + i, n + 2 + i, i + 1) for i in range(n)]; down = lambda i: 1 - i / n * reach + b.get("slide", 0); uv = [q for i in range(n) for q in ((0, down(i)), (1, down(i)), (1, down(i + 1)), (0, down(i + 1)))]; add(V, F, uv, material(b["texture"], b["color"], b["alpha"]))
     for q in f["particles"]:
         at = A(q["at"]); d = (eye - at); d /= np.linalg.norm(d); x = np.cross((0, 1, 0), d); x /= np.linalg.norm(x); y = np.cross(d, x); a = math.radians(q["turn"])
+        if q.get("lies"): y = np.cross(x, A(q["velocity"])); y /= np.linalg.norm(y); x = np.cross(y, A(q["velocity"])); x /= np.linalg.norm(x)   # across its own way: flat on the ground
         if q["along"]: v = A(q["velocity"]); v = v - d * (v @ d); v = v / max(np.linalg.norm(v), 1e-6); a = math.radians(q["turn"] + 90) ; y = v; x = np.cross(y, d); a = 0 if q["turn"] < 0 else math.pi
         X, Y = x * math.cos(a) + y * math.sin(a), y * math.cos(a) - x * math.sin(a); quad(at + d * q["z"], X * q["size"] / 2, Y * q["size"] / 2, material(q["texture"], q["color"], q["alpha"]), q["frame"])
     tmp = out + ".tmp.png"; sc.render.filepath = tmp; bpy.ops.render.render(write_still=True); im = Image.open(tmp).convert("RGB"); ImageDraw.Draw(im).text((5, 4), f["label"] + f" s   {len(f['particles'])} particles, {len(f['beams'])} beams", fill=(0, 0, 0)); cells.append(im)

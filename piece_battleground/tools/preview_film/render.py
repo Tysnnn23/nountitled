@@ -16,14 +16,17 @@ import sys
 import bpy
 import numpy as np
 from mathutils import Matrix
+from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DUMP, FOLDER, WIDTH, HEIGHT = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 PART, PARTS = [int(n) for n in sys.argv[5].split("/")]
 SAND, WOOD, PAINT, SHADOW = (0.72, 0.60, 0.40), (0.30, 0.17, 0.09), (0.85, 0.82, 0.74), (0.45, 0.35, 0.22)
-ENEMY = {"Head": (0.80, 0.56, 0.40), "Hand": (0.80, 0.56, 0.40), "Arm": (0.20, 0.32, 0.55), "UpperTorso": (0.20, 0.32, 0.55)}
+DOLL = {"Head": (0.80, 0.56, 0.40), "Hand": (0.80, 0.56, 0.40), "Arm": (0.20, 0.32, 0.55), "UpperTorso": (0.20, 0.32, 0.55)}
 TROUSERS = (0.10, 0.11, 0.15)
 SUN = np.array([0.45, 0.8, 0.4]) / np.linalg.norm([0.45, 0.8, 0.4])
+FONTS = ("/usr/share/fonts/opentype/inter/Inter-SemiBold.otf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")
+FONT = next((f for f in (os.environ.get("FONT"), *FONTS) if f and os.path.exists(f)), None)
 CUBE = np.array([(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)])
 SIDES = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
 
@@ -107,21 +110,19 @@ def sand(material):
 
 
 class Stage:
-    def __init__(self, doll):
+    def __init__(self, doll, posts, count):
         paint = flat(bpy.data.materials.new("paint"))
-        posts = []
-        for i in range(6):  # 6 studs high, one colour per stud; the outer ones stand at the edge of the aura (35 studs)
-            for radius, turn in ((22, 0.9), (35, 0.37)):
-                angle = turn + i * math.tau / 6
-                x, z = radius * math.sin(angle), radius * math.cos(angle)
-                posts += [(box(x, n + 0.5, z, 0.7, 1, 0.7), PAINT if n % 2 else WOOD) for n in range(6)]
-        solid("posts", posts, paint)
+        if not posts:  # around the transformation; the outer ones stand at the edge of the aura (35 studs)
+            angles = [(radius, turn + i * math.tau / 6) for i in range(6) for radius, turn in ((22, 0.9), (35, 0.37))]
+            posts = [(radius * math.sin(a), radius * math.cos(a)) for radius, a in angles]
+        # 6 studs high, one colour per stud
+        solid("posts", [(box(x, n + 0.5, z, 0.7, 1, 0.7), PAINT if n % 2 else WOOD) for x, z in posts for n in range(6)], paint)
         boxes = []
         for name, matrix in doll.items():
-            colour = next((c for key, c in ENEMY.items() if key in name), TROUSERS)
+            colour = next((c for key, c in DOLL.items() if key in name), TROUSERS)
             boxes.append((np.array(matrix).reshape(3, 4), colour))
-        self.enemies = [solid("enemy", boxes, paint) for _ in range(2)]
-        self.shadows = [self.shadow() for _ in range(3)]
+        self.dolls = [solid("doll", boxes, paint) for _ in range(count)]
+        self.shadows = [self.shadow() for _ in range(count + 1)]
 
     def shadow(self):
         mesh = bpy.data.meshes.new("shadow")
@@ -141,7 +142,7 @@ class Stage:
 
     def place(self, frame):
         spots = []
-        for item, m in zip(self.enemies, frame["enemies"]):
+        for item, m in zip(self.dolls, frame["dolls"]):
             m = np.array(m).reshape(3, 4)
             move = np.eye(4)
             move[:3] = m
@@ -181,10 +182,26 @@ def visible(frame):
     return kept
 
 
+def finish(source, goal, frame):
+    """Writes the caption at the bottom left, and keeps the picture."""
+    if "caption" not in frame:
+        return shutil.copyfile(source, goal)
+    text, strength = frame["caption"]
+    picture = Image.open(source).convert("RGBA")
+    layer = Image.new("RGBA", picture.size, (0, 0, 0, 0))
+    size = HEIGHT / 18
+    font = ImageFont.truetype(FONT, round(size)) if FONT else ImageFont.load_default(round(size))
+    at, edge = (round(0.9 * size), HEIGHT - round(0.9 * size)), max(round(size / 12), 1)
+    ImageDraw.Draw(layer).text(at, text, font=font, anchor="ls", fill=(255, 255, 255, round(255 * strength)),
+                               stroke_width=edge, stroke_fill=(20, 16, 24, round(220 * strength)))
+    Image.alpha_composite(picture, layer).convert("RGB").save(goal, compress_level=1)
+
+
 def main():
     with open(DUMP) as file:
         data = json.load(file)
-    numbered = list(enumerate(data["frames"]))[PART::PARTS]
+    numbered = list(enumerate(data["frames"]))[::int(os.environ.get("EACH", 1))][PART::PARTS]
+    numbered = [(n, f) for n, f in numbered if not os.path.exists(os.path.join(FOLDER, f"{n:05d}.png"))]  # goes on where it stopped
     os.makedirs(FOLDER, exist_ok=True)
     work = os.path.join(FOLDER, f"part{PART}")
     current, calmed = {}, set()
@@ -199,7 +216,7 @@ def main():
     def shoot(**_):
         scene, frame = bpy.context.scene, current["frame"]
         if "stage" not in current:
-            current["stage"] = Stage(data["doll"])
+            current["stage"] = Stage(data["doll"], data["posts"], len(frame["dolls"]))
             sand(bpy.data.objects["fx"].data.materials[0])
             scene.camera.data.clip_end = 2000
             scene.render.resolution_x, scene.render.resolution_y = WIDTH, HEIGHT
@@ -212,7 +229,7 @@ def main():
         current["stage"].place(frame)
         calm(calmed)
         ops.render.render(write_still=True)
-        shutil.copyfile(scene.render.filepath, os.path.join(FOLDER, f"{current['number']:05d}.png"))
+        finish(scene.render.filepath, os.path.join(FOLDER, f"{current['number']:05d}.png"), frame)
 
     ops = bpy.ops
 

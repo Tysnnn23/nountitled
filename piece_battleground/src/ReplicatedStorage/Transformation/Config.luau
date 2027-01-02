@@ -36,8 +36,33 @@ Config.Ragdoll = {
 	Friction = 20, -- torque that slows the limbs down
 }
 
+-- The basic attack (left click), only once transformed: four hits that follow each other when the player keeps clicking or holds.
+-- Seconds count from the start of each hit. Box: width, height, depth in studs, its near side at the chest of the attacker.
+Config.Strike = {
+	Hits = {
+		{ Length = 0.43, At = 0.17, Damage = 5, Box = Vector3.new(10, 9, 11), Lunge = 16 },
+		{ Length = 0.43, At = 0.17, Damage = 5, Box = Vector3.new(10, 9, 11), Lunge = 16 },
+		{ Length = 0.43, At = 0.17, Damage = 5, Box = Vector3.new(10, 9, 11), Lunge = 18 },
+		{ Length = 0.72, At = 0.3, Damage = 9, Box = Vector3.new(11, 10, 14), Lunge = 26, Throw = 70, Lift = 30, RagdollTime = 1.2 }, -- the last one sends flying
+	} :: { { Length: number, At: number, Damage: number, Box: Vector3, Lunge: number, Throw: number?, Lift: number?, RagdollTime: number? } },
+	Settle = 0.32, -- after a hit that nothing follows, the body takes this long to come back to what it was doing
+	Window = 0.5, -- after a hit, a click within this time goes on with the next one; later, the series starts again
+	Buffer = 0.25, -- a click this long before the end of a hit is kept for the next one
+	Rest = 0.35, -- after the last hit, before a new series
+	Hold = 0.6, -- an enemy who is hit cannot move for this long: a little more than the time between two blows (0.43, then 0.56 before the last one)
+	MaxHold = 2, -- seconds during which one enemy can be held in all by hits that follow each other, whoever gives them; then he is left alone for FreeTime
+	FreeTime = 1.5, -- after the last hit of a series an enemy cannot be held again for this long: nobody is locked for ever
+	Lead = 0.1, -- seconds: the box reaches further by the way he travels in this time, his own screen is ahead of the server
+	MaxLead = 5, -- studs, at most
+	Chest = 3, -- studs from the middle of the avatar to the chest of the fighter: a lower obstacle does not stop his fists
+	LungeTime = 0.16, -- the attacker slides forward at Lunge studs per second during this time
+	MaxTargets = 8,
+	HearDistance = 300, -- studs: clients further away are not told about an impact
+}
+
 Config.Requests = { -- seconds
 	MinInterval = 0.25, -- between two calls of the remote by one player; faster ones are dropped
+	StrikeInterval = 0.04, -- the same for the clicks of the basic attack, which have their own count
 	EndGrace = 2, -- once transformed, the same button does nothing for this long: the presses of the 9 seconds are over
 	EndConfirm = 3, -- then a first press only warns; a second one within this time ends the transformation
 }
@@ -52,16 +77,44 @@ Config.Command = {
 }
 
 Config.Sound = {
-	TransformationId = 0, -- asset id of transformation_A.ogg once uploaded; 0 = silent
-	Volume = 1,
+	FileId = 0, -- asset id of fighter_sounds.ogg once uploaded: one file holds every sound; 0 = silent
+	Volume = 1, -- of everything
 	RollOffMin = 20,
 	RollOffMax = 220,
+	Volumes = { -- of each kind, multiplied by Volume
+		Scene = 1, -- the 9 seconds
+		Steel = 0.3, -- the steel ring each time the toes touch the ground, once transformed: it comes back every 1.47 s
+		Swing = 0.45, -- basic attack
+		Blow = 0.75, -- a hit that lands
+		LastBlow = 1, -- the last one of the series
+	},
+	Vary = 0.025, -- each sound is played a little higher or lower, by this share at most
+	MostAtOnce = 10, -- short sounds alive at the same time on one client; the oldest gives way
+	Steel = { "Steel1", "Steel2", "Steel3", "Steel4" }, -- never the same twice in a row
+	Swings = { "Swing1", "Swing2", "Swing3", "Swing4" }, -- by number of the hit
+	Blows = { "Blow1", "Blow2", "Blow1", "Blow3" },
+	Clips = { -- where each sound lies in the file: start and stop in seconds, printed and checked by tools/cut_audio.py
+		Scene = { 0, 9.6 },
+		Steel1 = { 9.8, 10.6 },
+		Steel2 = { 10.8, 11.6 },
+		Steel3 = { 11.8, 12.6 },
+		Steel4 = { 12.8, 13.6 },
+		Swing1 = { 13.8, 14.24 },
+		Swing2 = { 14.5, 14.9 },
+		Swing3 = { 15.1, 15.54 },
+		Swing4 = { 15.8, 16.54 },
+		Blow1 = { 16.8, 17.3 },
+		Blow2 = { 17.5, 18.05 },
+		Blow3 = { 18.3, 19.4 },
+	} :: { [string]: { number } },
 }
 
 Config.Look = {
 	StartScale = 0.66, -- size of the fighter when it replaces the avatar; the rest of the growth is muscular
-	CameraHeight = 3, -- studs added to the camera focus once transformed
+	CameraHeight = 1.6, -- studs added to the camera focus once transformed
 	CameraReturn = 88, -- degrees per second at most, when the camera goes back behind the player after the shockwave
+	HitKick = 0.3, -- bump of the camera for a blow given or taken, 0 to 1: far below the shockwave
+	LastHitKick = 0.6, -- the same for the last hit of a series
 	RevertTime = 0.6,
 	PaintName = "FlatLight", -- name of the SurfaceAppearance that the Setup puts on the drawn meshes of the body
 	PaintTint = 0.48, -- brightness of the drawn colours of the body. Too dark in the game: raise it; too bright: lower it, 0.2 at the lowest
@@ -71,12 +124,15 @@ Config.Look = {
 }
 
 Config.Animation = { -- body of the fighter, once transformed
-	IdlePeriod = 0.84, -- seconds between two landings of the bounce
-	WalkStride = 6.4, -- studs travelled by one full walking cycle (two steps)
-	RunStride = 13.5,
-	WalkSpeed = 9, -- below: walk; above RunSpeed: run; a mix in between
+	IdlePeriod = 1.47, -- seconds between two dips of the hovering bounce
+	HoverHeight = 1.1, -- studs between the toes and the ground while he hangs in the air; he only touches it for an instant. Much higher, the arms whip at each touch
+	GlideHeight = 0.62, -- the same at full speed: long bounds that graze the ground
+	WalkStride = 10.5, -- studs travelled by one full cycle (two bounds) when he moves slowly
+	RunStride = 20,
+	ShortestBound = 0.5, -- seconds: however fast he goes, two touches of the ground never follow each other sooner
+	WalkSpeed = 9, -- below: slow drift; above RunSpeed: long bounds; a mix in between
 	RunSpeed = 14,
-	BlendTime = 0.24, -- seconds to go from one kind of movement to another
+	BlendTime = 0.28, -- seconds to go from one kind of movement to another
 	FarDistance = 150, -- studs; beyond it the pose is refreshed less often (the body still follows the player every frame)
 	FarInterval = 1 / 15,
 }
@@ -89,7 +145,10 @@ Config.Effects = { -- smoke, ink, wind and shockwave, drawn by each client for e
 	BurstHold = 0.35, -- seconds during which nothing shows through it
 	Linger = 3.4, -- seconds after the shockwave leaves: the last crack is gone
 	RevertTime = 2.2, -- the puff that gives the avatar back, until its last speck
-	RestSmoke = 0.34, -- smoke kept around the shoulders once transformed, 0 to 1
+	RestSmoke = 0.34, -- smoke kept around the shoulders after the shockwave, 0 to 1, until the scarf takes over
+	ScarfSize = 1, -- thickness of the white scarf of smoke around the shoulders and the hips once transformed; 0: none
+	StreakLife = 0.19, -- seconds that the white cut of a blow stays in the air once the fist has stopped
+	StrikeFists = { "RightFist", "LeftFist", "RightFist", "RightFist" }, -- the one that gives each hit of Strikes.luau
 	FlashSize = 1.9, -- height of the flash of the shockwave, as a share of the screen: it stands behind the body and must pass its edge
 	RimStrength = 0.9, -- red light on the edge of the coated limbs, 0 to 1
 	Distortion = true, -- bright edge of a bubble of pressed air that swells behind him for a third of a second at the release
@@ -97,6 +156,9 @@ Config.Effects = { -- smoke, ink, wind and shockwave, drawn by each client for e
 	Colors = { -- hex strings
 		Smoke = "#FFFFFF",
 		Wind = "#D8EBFF",
+		Azure = "#7CCBFF", -- soft lights beside the body once transformed
+		Warm = "#FF8A2E", -- heart of the last blow
+		Cream = "#FFF0CC", -- its rays and its ring
 		Ink = "#120D14",
 		Crimson = "#E21E2C",
 		Dust = "#D2C6B6", -- mixed with the colour of the ground
@@ -104,17 +166,19 @@ Config.Effects = { -- smoke, ink, wind and shockwave, drawn by each client for e
 	},
 }
 
-Config.Keys = { Transform = Enum.KeyCode.G, GamepadTransform = Enum.KeyCode.DPadUp } -- not a stick: it clicks by accident while running
+Config.Keys = { Transform = Enum.KeyCode.G, GamepadTransform = Enum.KeyCode.DPadUp, GamepadStrike = Enum.KeyCode.ButtonR2 } -- not a stick: it clicks by accident while running
 
 -- Names used on both sides of the network. State is carried by attributes of the Player, so late joiners see it too.
 Config.Attributes = {
 	State = "TransformState", -- "Normal" | "Transforming" | "Transformed"
 	Start = "TransformStart", -- workspace:GetServerTimeNow() at the start of the 9 seconds
 	Gauge = "TransformGauge", -- number
+	StrikeIndex = "StrikeIndex", -- on the character: 1 to 4, the last hit that was started
+	StrikeStart = "StrikeStart", -- on the character: server time at which it started; always written after StrikeIndex
 	Immobilized = "Immobilized", -- on the character: true while locked; blocks every ability
 	Ragdolled = "Ragdolled", -- on the character
 }
-Config.Remotes = { Request = "Request", Notice = "Notice" } -- RemoteEvents in ReplicatedStorage.Transformation.Remotes
+Config.Remotes = { Request = "Request", Notice = "Notice", Impact = "Impact" } -- RemoteEvents in ReplicatedStorage.Transformation.Remotes
 Config.FighterName = "Fighter" -- the rigged model, in ReplicatedStorage.Transformation
 Config.FxAssetsName = "FxAssets" -- meshes and images of the effects, same place
 

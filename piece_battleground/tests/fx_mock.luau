@@ -276,6 +276,7 @@ function mock.world(options)
 			return {}
 		end },
 	}
+	world.services = services
 	local game = new("DataModel", { Name = "game" })
 	replicated.Parent, workspace.Parent = game, game
 	function Instance.GetService(_, name)
@@ -304,7 +305,7 @@ function mock.world(options)
 		item.Parent = parent
 		return item
 	end
-	for _, name in { "Config", "Timeline", "Rig", "Poses" } do
+	for _, name in { "Config", "Timeline", "Rig", "Poses", "Strikes" } do
 		module(shared, name, `{src}/ReplicatedStorage/Transformation/{name}.luau`)
 	end
 	local client = new("Folder", { Name = "TransformationClient" })
@@ -372,19 +373,46 @@ function mock.world(options)
 		function rig.Point(_, name)
 			assert(not rig.dead, "Point after Destroy")
 			local y = root.CFrame.Position.Y - 3
-			return root.CFrame.Rotation + Vector3.new(root.CFrame.Position.X, y, root.CFrame.Position.Z) + root.CFrame.Rotation * (assert(rig.places[name], name) * rig.scale) + Vector3.new(0, rig.hop, 0)
+			return root.CFrame.Rotation + Vector3.new(root.CFrame.Position.X, y, root.CFrame.Position.Z) + root.CFrame.Rotation * (assert(rig.places[name], name) * rig.scale) + Vector3.new(0, if rig.isLight and string.find(name, "Fist") then 0.7 + 0.36 * rig.hop else rig.hop, 0) -- the giant fists hardly follow a dip
 		end
-		function rig.Play(_, t) -- the bounce of Timeline, and its landings
-			local growth = world.Timeline.growth(t)
-			rig.scale = 0.66 + 0.34 * growth.scale
-			if t > 5 then
-				local x = (t - 5) / world.Timeline.BOUNCE_PERIOD
-				rig.hop = world.Timeline.bounce(t) * 1.3 * 4 * (x % 1) * (1 - x % 1)
-				if math.floor(x) ~= rig.beat then
-					rig.beat = math.floor(x)
-					rig.landed += 1
+		function rig.Play(_, t) -- hovers, and touches the ground for an instant at each landing of Timeline, then at each IdlePeriod
+			rig.scale = 0.66 + 0.34 * world.Timeline.growth(t).scale
+			local times, last, next = world.Timeline.LANDINGS, -1, 99
+			local count = 0
+			for _, at in times do
+				if at <= t then
+					count, last = count + 1, at
+				else
+					next = math.min(next, at)
 				end
 			end
+			if next == 99 then
+				local period = world.Config.Animation.IdlePeriod
+				local more = math.floor((t - last) / period)
+				count, last = count + more, last + more * period
+				next = last + period
+			end
+			rig.isLight = t >= 5.3
+			rig.hop = if t < 5 then 0 else 1.1 * world.Timeline.smooth(0, 0.38, t - last) * world.Timeline.smooth(0, 0.12, next - t)
+			if count ~= (rig.beat or count) then
+				rig.landed += 1
+			end
+			rig.beat = count
+			for name in rig.swing or {} do
+				rig.places[name] = o.places and o.places[name] or PLACES[name]
+			end
+			rig.swing = nil
+		end
+		-- The giant fist goes around the chest in the last 0.07 s before the blow: from behind the shoulder, over the front, to the other side.
+		function rig.Swing(_, index, age)
+			local at = world.Config.Strike.Hits[index].At
+			local name = world.Config.Effects.StrikeFists[index]
+			local side = if name == "RightFist" then 1 else -1
+			local x = world.Timeline.smooth(at - 0.07, at + 0.005, age)
+			local angle = math.rad(-40 + 165 * x) -- 0: outward, 90: in front
+			rig.places = table.clone(rig.places)
+			rig.places[name] = Vector3.new(side * 6 * math.cos(angle), 7.6 - 1.6 * x, -6.4 * math.sin(angle))
+			rig.swing = { [name] = true }
 		end
 		return rig
 	end
@@ -403,7 +431,7 @@ function mock.world(options)
 		for _, p in world.particles do
 			local e, x = p.from, (world.now - p.born) / p.life
 			local c = e.Color.Keypoints[1].Value
-			table.insert(out.particles, { name = e.Name, texture = e.Texture, at = { p.at.X, p.at.Y, p.at.Z }, velocity = { p.velocity.X, p.velocity.Y, p.velocity.Z }, size = at(e.Size, x), alpha = 1 - math.clamp(at(e.Transparency, x), 0, 1), turn = p.turn + p.spin * (world.now - p.born), frame = if e._data.FlipbookLayout then math.min(math.floor(x * 16), 15) else -1, color = { c.R, c.G, c.B }, along = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityParallel", z = e.ZOffset, glow = e.LightEmission, bright = e.Brightness })
+			table.insert(out.particles, { name = e.Name, texture = e.Texture, at = { p.at.X, p.at.Y, p.at.Z }, velocity = { p.velocity.X, p.velocity.Y, p.velocity.Z }, size = at(e.Size, x), alpha = 1 - math.clamp(at(e.Transparency, x), 0, 1), turn = p.turn + p.spin * (world.now - p.born), frame = if e._data.FlipbookLayout then math.min(math.floor(x * 16), 15) else -1, color = { c.R, c.G, c.B }, along = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityParallel", lies = e._data.Orientation ~= nil and e._data.Orientation.Name == "VelocityPerpendicular", z = e.ZOffset, glow = e.LightEmission, bright = e.Brightness })
 		end
 		for _, item in workspace:GetDescendants() do
 			if item:IsA("Beam") and item.Enabled and item.Width0 + item.Width1 > 0.02 then

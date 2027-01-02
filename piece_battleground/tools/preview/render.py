@@ -8,7 +8,8 @@ Options
     --frames a:b:step | 0,8,12     which frames of the dump
     --cols 8 --cell 240            layout of the sheet, size of a picture
     --box x,y,z,height             point looked at and height shown, in studs
-    --follow 0|1                   the camera follows the fighter
+    --lens 60                      mm: the smaller, the closer the camera and the stronger the perspective
+    --follow 0|1|2                 the camera follows the fighter; 2: also up and down
     --blend fighter_rig.blend      the model (or FIGHTER_BLEND)
 
 "sole" on a picture is the lowest point of the legs, in red when it goes through the ground.
@@ -25,8 +26,8 @@ from mathutils import Matrix, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = (
-    "/tmp/claude-0/s/791550625914/scratchpad/work/assets/out/fighter_rig.blend",
     os.path.join(HERE, "../../../fighter/roblox/fighter_rig.blend"),
+    "/tmp/claude-0/s/791550625914/scratchpad/work/assets/out/fighter_rig.blend",
 )
 SKIN, SHIRT, TROUSERS = (0.90, 0.60, 0.42), (0.75, 0.18, 0.15), (0.16, 0.20, 0.52)
 
@@ -40,6 +41,7 @@ def arguments():
     p.add_argument("--cols", type=int, default=8)
     p.add_argument("--cell", type=int, default=240)
     p.add_argument("--box", default="0,4.6,0,11.5")
+    p.add_argument("--lens", type=float, default=60, help="mm: the smaller, the closer the camera and the stronger the perspective")
     p.add_argument("--follow", type=int, default=1)
     p.add_argument("--movie", action="store_true")
     p.add_argument("--part", default="0/1")
@@ -246,6 +248,7 @@ def main():
         frames = chosen(json.load(file)["frames"], a.frames)
     body, scene = Body(a.blend), bpy.context.scene
     camera = stage(scene, a.cell, a.samples)
+    camera.data.lens = a.lens
     *centre, height = [float(q) for q in a.box.split(",")]
     views = [[float(q) for q in view.split(",")] for view in a.view.split(";")]
     part, parts = [int(q) for q in a.part.split("/")]
@@ -258,7 +261,7 @@ def main():
         low = body.pose(frame)
         at = frame["at"] if a.follow else (0, 0, 0)
         for j, (yaw, pitch) in enumerate(views):
-            look(camera, yaw, pitch, (centre[0] + at[0], centre[1], centre[2] + at[2]), height)
+            look(camera, yaw, pitch, (centre[0] + at[0], centre[1] + (at[1] if a.follow == 2 else 0), centre[2] + at[2]), height)
             scene.render.filepath = f"{a.out}/{i:05d}_{j}.png" if a.movie else picture
             bpy.ops.render.render(write_still=True)
             if a.movie:

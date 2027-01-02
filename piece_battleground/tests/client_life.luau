@@ -1,5 +1,5 @@
 -- Life of the views: many random starts, cancels, deaths, respawns, streaming, late joins and leavers, with a body and
--- effects that sometimes break. At the end nothing is left and every avatar is exactly as before.   lune run tests/client_life
+-- effects that sometimes break. Then the basic attack as everybody sees it, the blows and the steel sound. At the end nothing is left and every avatar is exactly as before.   lune run tests/client_life
 local roblox = require("@lune/roblox")
 local Mock = require("./client_mock")
 local Vector3, CFrame, Enum = roblox.Vector3, Mock.CFrame, Mock.Enum
@@ -21,6 +21,19 @@ end
 local alive = { Rig = 0, Fx = 0, AvatarPose = 0 }
 local trouble = 0 -- probability of an error at each call
 local calls = { final = 0, revert = 0 }
+local told = {} -- hits and sounds, in order: { what, index or power, age, who }
+local function tell(what, value, age, who)
+	table.insert(told, { what = what, value = value, age = age, who = who })
+end
+local function heard(what) -- what has been told since the last time, of one kind
+	local list = {}
+	for _, entry in told do
+		if entry.what == what then
+			table.insert(list, entry)
+		end
+	end
+	return list
+end
 local function risk(name)
 	if trouble > 0 and chance(trouble) then
 		error(name .. " broke on purpose")
@@ -55,8 +68,14 @@ function Rig.new(template, character)
 	function self:Transformed(dt, motion)
 		check(not self.isGone and self.last == 9, "the last state is reached before the idle")
 		check(motion.speed == motion.speed and type(motion.grounded) == "boolean", "motion")
-		self.grounded = motion.grounded
+		self.grounded, self.speed, self.stands = motion.grounded, motion.speed, true
 		risk("Transformed")
+	end
+	function self:Strike(index, age)
+		check(not self.isGone and self.stands, "the body stands before it hits")
+		check(index >= 1 and index <= 4 and index % 1 == 0 and age >= 0 and age < 0.75, `hit {index}, {age} s old`)
+		tell("body", index, age, character)
+		risk("Strike")
 	end
 	function self:SetVisible(alpha)
 		check(alpha >= 0 and alpha <= 1, "alpha")
@@ -86,6 +105,16 @@ function Fx.new(context)
 		check(not self.isGone and (not self.rig or not self.rig.isGone), "effects never keep a dead body")
 		risk("Fx.Transformed")
 	end
+	function self:Strike(index, age)
+		check(not self.isGone and index >= 1 and index <= 4 and age >= 0, "effects of a hit")
+		tell("streaks", index, age, context.character)
+		risk("Fx.Strike")
+	end
+	function self:Impact(at, index)
+		check(not self.isGone and typeof(at) == "Vector3" and index >= 1, "effects of a blow")
+		tell("burst", index, 0, context.character)
+		risk("Fx.Impact")
+	end
 	function self:Revert(at)
 		check(typeof(at) == "CFrame", "Revert frame")
 		calls.revert += 1
@@ -105,9 +134,21 @@ end
 
 local client = Mock.client({ Fx = Fx, Rig = Rig, AvatarPose = AvatarPose })
 local Config = client.module("Config")
-Config.Sound.TransformationId = 123
+Config.Sound.FileId = 123
+local Sounds = client.module("Sounds")
+for what, name in { ring = "bounce", swing = "strike", blow = "impact" } do -- the real ones, listened to
+	local play = Sounds[name]
+	Sounds[name] = function(where, value)
+		check(if what == "blow" then typeof(where) == "Vector3" else where:IsA("BasePart"), name .. " at a place")
+		check(type(value) == "number" and value > 0, name .. " with a number")
+		tell(what, value, 0, if what == "blow" then where else where.Parent)
+		risk("Sounds." .. name)
+		return play(where, value)
+	end
+end
 local template = Mock.make("Model", "Fighter", client.shared)
 local Controller = client.module("Controller")
+local Input = client.module("Input")
 local quiet = Mock.connections
 Controller.start()
 
@@ -152,6 +193,7 @@ local function nothingLeft(what)
 	for _, item in client.game:GetDescendants() do
 		check(not item:IsA("Sound") or item.Parent == client.game.SoundService, what .. ": a sound is left")
 		check(not item:IsA("BillboardGui"), what .. ": a name is left")
+		check(item.Name ~= "TransformationImpact", what .. ": the place of a blow is left")
 	end
 end
 
@@ -164,13 +206,23 @@ local before = picture(body)
 start(me)
 frames(0.9)
 check(not isHidden(body) and alive.AvatarPose == 1 and alive.Rig == 1, "before the swap: avatar shown, body ready")
-check(body.HumanoidRootPart:FindFirstChild("TransformationSound").Playing, "the sound plays")
+local function isPlaying(item)
+	return item:IsA("Sound") and item.Playing
+end
+local playing = 0
+for _, item in body.HumanoidRootPart:GetDescendants() do
+	playing += if isPlaying(item) then 1 else 0
+end
+check(playing == 1, "the sound of the scene plays")
 frames(0.2)
 check(isHidden(body) and alive.AvatarPose == 0, "after the swap: avatar hidden, pose given back")
 check(not body.HumanoidRootPart.Glow.Enabled and body.Head.face.LocalTransparencyModifier == 1, "face, lights")
 local late = Mock.make("Part", "Handle", Mock.make("Accessory", "Cape", body))
 check(late.LocalTransparencyModifier == 1, "a part added later is hidden too")
 late.Parent:Destroy()
+local steps, other = Mock.make("Sound", "Running", nil, { Volume = 0.65 }), Mock.make("Sound", "Splash", nil, { Volume = 0.65 })
+steps.Parent, other.Parent = body.HumanoidRootPart, body.HumanoidRootPart
+check(steps.Volume == 0 and other.Volume == 0.65, "the steps of the hidden avatar are not heard")
 local sword = Mock.make("Tool", "Sword", me.Backpack)
 local blade = Mock.make("Part", "Handle", sword)
 sword.Parent = body
@@ -238,6 +290,9 @@ frames(0.1)
 check(calls.revert == 1 and isHidden(body), "the puff first")
 frames(0.6)
 check(not isHidden(body) and alive.Rig == 0, "the avatar is back")
+check(steps.Volume == 0.65, "and its steps")
+steps:Destroy()
+other:Destroy()
 frames(3.5)
 nothingLeft("after the end")
 check(picture(body) == before, "avatar and camera offset exactly as before")
@@ -415,11 +470,270 @@ frames(0.1)
 nothingLeft("after a player who left")
 table.clear(client.warnings)
 
--- 5. storms -------------------------------------------------------------------------------------------------------------------------
+-- 5. the basic attack ------------------------------------------------------------------------------------------------------------------------
+local FRAME = 1 / 60
+local function near(a, b, error)
+	return math.abs(a - b) <= (error or 1e-6)
+end
+local function click()
+	client.release(client.press("MouseButton1"))
+end
+local function answer(character, index, start) -- what the server writes
+	character:SetAttribute("StrikeIndex", index)
+	character:SetAttribute("StrikeStart", start)
+end
+Input.start()
+start(me)
+frames(2)
+table.clear(told)
+last.landed = 0
+frames(6.9)
+check(#heard("ring") == 0, "during the 9 seconds the steel is in the sound of the scene")
+frames(0.2)
+me:SetAttribute("TransformState", "Transformed")
+frames(3) -- the camera is back
+table.clear(told)
+
+-- seen at once; the answer of the server, later, plays nothing
+click()
+local began = client.now
+client.frame(FRAME)
+check(#heard("body") == 1 and told[1].value == 1, "the body hits in the frame of the click")
+check(#heard("streaks") == 1 and #heard("swing") == 1 and near(heard("body")[1].age, 0), "with its streaks and its sound")
+frames(0.2)
+answer(body, 1, began + 0.05)
+frames(0.3)
+check(#heard("body") == 1 and #heard("swing") == 1, "the answer does not play it again")
+click()
+client.frame(FRAME)
+answer(body, 2, client.now)
+check(#heard("body") == 2 and heard("body")[2].value == 2, "the second one")
+frames(1.5)
+body:SetAttribute("StrikeStart", nil) -- the series is over
+body:SetAttribute("StrikeIndex", nil)
+frames(0.5)
+check(#heard("body") == 2 and #heard("streaks") == 2 and #heard("swing") == 2, "nothing more")
+
+-- the steel: full when he hovers, less when he moves, more after a jump, never a rattle; and the camera stays still
+table.clear(told)
+local function touch(motion)
+	last.landed += 1
+	client.frame(FRAME)
+	check(client.camera.CFrame == client.look, "once transformed a landing does not shake the camera")
+	local list = heard("ring")
+	table.clear(told)
+	return if #list == 1 then list[1].value else nil
+end
+root = body.HumanoidRootPart
+root.AssemblyLinearVelocity = Vector3.zero -- no physics here: the slide of the hits would last
+frames(0.5)
+local idle = touch()
+check(idle and idle >= 0.7 and idle < 1, `hovering: {idle}`)
+frames(0.05)
+check(touch() == nil, "not twice within 0.15 s")
+frames(0.2)
+root.AssemblyLinearVelocity = Vector3.new(0, 0, -16)
+frames(0.5)
+local moving = touch()
+check(moving and moving > 0.2 and moving < idle, `moving: {moving}`)
+root.AssemblyLinearVelocity = Vector3.zero
+client.ground = false
+frames(0.7)
+client.ground = true
+client.frame(FRAME)
+check(touch() == 1, "the landing of a real jump")
+frames(0.5)
+check(near(touch() or 0, idle), "hovering again")
+client.ground = false
+frames(0.15)
+client.ground = true
+frames(0.02)
+check((touch() or 1) < 1, "a small step is no jump")
+
+-- the slide of a hit is not a run
+root.AssemblyLinearVelocity = Vector3.zero
+frames(1)
+click()
+root.AssemblyLinearVelocity = Vector3.new(0, 0, -26)
+local quickest = 0
+for _ = 1, 10 do
+	client.frame(FRAME)
+	quickest = math.max(quickest, last.speed)
+end
+root.AssemblyLinearVelocity = Vector3.zero
+for _ = 1, 30 do
+	client.frame(FRAME)
+	quickest = math.max(quickest, last.speed)
+end
+check(quickest < 0.5, `the legs do not run during the slide: {quickest}`)
+root.AssemblyLinearVelocity = Vector3.new(0, 0, -16)
+frames(0.5)
+click()
+frames(0.1)
+check(last.speed > 15, "but he goes on running if he was")
+root.AssemblyLinearVelocity = Vector3.zero
+frames(3)
+
+-- somebody else
+table.clear(told)
+local rival = Mock.make("Player", "Rival", client.game.Players, { UserId = 77 })
+me.UserId = 11
+Mock.make("Backpack", "Backpack", rival)
+local his = client.character(rival)
+his.HumanoidRootPart.CFrame = CFrame.new(20, 3, 0)
+answer(his, 3, client.now - 0.5) -- he was hitting before we came
+start(rival, 20)
+frames(0.3)
+check(#heard("body") == 0 and #heard("swing") == 0, "a hit that is over is not played")
+local theirBody = last
+answer(his, 2, client.now - 0.12)
+client.frame(FRAME)
+local seen = heard("body")
+check(#seen == 1 and seen[1].value == 2 and seen[1].who == his and near(seen[1].age, 0.12), `at its true age: {seen[1] and seen[1].age}`)
+check(near(heard("streaks")[1].age, 0.12) and #heard("swing") == 1, "like the streaks; the sound is not too late")
+frames(1)
+check(#heard("body") == 1, "once")
+answer(his, 4, client.now - 0.4)
+client.frame(FRAME)
+check(#heard("body") == 2 and near(heard("body")[2].age, 0.4) and #heard("swing") == 1, "a hit almost over: seen from there, not heard")
+answer(his, 9, client.now)
+his:SetAttribute("StrikeStart", "now")
+frames(0.1)
+his:SetAttribute("StrikeIndex", nil)
+his:SetAttribute("StrikeStart", client.now)
+frames(0.1)
+check(#heard("body") == 2, "values that mean nothing are ignored")
+his.HumanoidRootPart.CFrame = CFrame.new(900, 3, 0)
+frames(0.5)
+table.clear(told)
+answer(his, 1, client.now)
+local sentAt = client.now
+frames(0.2)
+seen = heard("body")
+check(#seen == 1 and seen[1].age < 0.1 and #heard("swing") == 0, "far away: drawn less often, not heard")
+theirBody.landed += 1
+frames(0.2)
+check(#heard("ring") == 0, "nor his steel")
+his.HumanoidRootPart.CFrame = CFrame.new(20, 3, 0)
+frames(0.5)
+table.clear(told)
+
+-- streamed out in the middle of a hit, and back before its end, then after it
+answer(his, 4, client.now)
+frames(0.1)
+his.Parent = nil
+frames(0.1)
+his.Parent = client.workspace
+frames(0.1)
+seen = heard("body")
+check(#seen == 2 and seen[2].age > 0.19 and seen[2].age < 0.26, `back in the middle of the same hit: {#seen}`)
+his.Parent = nil
+frames(1)
+his.Parent = client.workspace
+frames(0.2)
+check(#heard("body") == 2, "back too late for it")
+
+-- blows that land
+local Impact = client.shared.Remotes.Impact
+local function blow(...)
+	Mock.fire(Impact, "OnClientEvent", ...)
+	local most = 0
+	for _ = 1, 45 do
+		client.frame(FRAME)
+		local frame = client.camera.CFrame
+		most = math.max(most, (frame.Position - client.look.Position).Magnitude)
+	end
+	return most
+end
+frames(1)
+table.clear(told)
+local own = blow(11, 1, Vector3.new(0, 4, -6), his)
+check(#heard("burst") == 1 and heard("burst")[1].who == body and #heard("blow") == 1, "a burst by the effects of the attacker, and its sound")
+local strong = blow(11, 4, Vector3.new(0, 4, -6), his)
+check(own > 0.02 and own < 0.12 and strong > own and strong < 0.25, `a small bump, more for the last hit: {own}, {strong} studs`)
+table.clear(told)
+check(near(blow(77, 1, Vector3.new(0, 4, 0), body), own, 0.02) and heard("burst")[1].who == his, "the one who is hit feels it too")
+check(blow(77, 4, Vector3.new(50, 4, 0), Mock.make("Model", "Dummy")) == 0, "the others do not")
+table.clear(told)
+Mock.fire(Impact, "OnClientEvent", 11, 2, Vector3.new(0, 4, -6), his)
+Mock.fire(Impact, "OnClientEvent", 11, 2, Vector3.new(2, 4, -6), his)
+Mock.fire(Impact, "OnClientEvent", 77, 2, Vector3.new(2, 4, -6), his)
+check(#heard("burst") == 3 and #heard("blow") == 2, "one blow on two enemies: two bursts, one sound")
+table.clear(told)
+blow(12345, 1, Vector3.new(0, 4, 0), his)
+check(#heard("burst") == 0 and #heard("blow") == 1, "an attacker who is not there: only the sound")
+blow("x", 1, Vector3.zero)
+blow(11, nil, Vector3.zero)
+blow(11, 1, nil)
+blow()
+check(#heard("blow") == 1, "values that mean nothing are ignored")
+me:SetAttribute("CameraEffects", false)
+check(blow(11, 4, Vector3.new(0, 4, -6), his) == 0, "no bump for who does not want any")
+me:SetAttribute("CameraEffects", nil)
+
+-- each part may break alone
+check(#client.warnings == 0, "no warning so far: " .. table.concat(client.warnings, "; "))
+trouble = 1
+last = nil
+local guarded = Rig.new
+Mock.fire(Impact, "OnClientEvent", 11, 2, Vector3.new(0, 4, -6), his)
+trouble = 0
+check(#client.warnings == 2, `the burst and the sound broke: {#client.warnings} warnings`)
+frames(0.5)
+table.clear(told)
+local broken = { body = true }
+Rig.new = function(...)
+	local self = guarded(...)
+	self.Strike = function()
+		error("broken hit")
+	end
+	return self
+end
+stop(me)
+frames(5)
+start(me, 12)
+me:SetAttribute("TransformState", "Transformed")
+frames(0.3)
+click()
+frames(0.5)
+click()
+frames(0.5)
+check(#client.warnings == 3 and alive.Rig == 2 and isHidden(body) and #heard("streaks") == 2, "a hit that breaks: the body stays, one warning")
+Rig.new = guarded
+table.clear(client.warnings)
+
+-- death in the middle of a hit
+local held = client.press("MouseButton1")
+frames(0.6)
+body.Humanoid.Health = 0
+stop(me)
+table.clear(told)
+frames(5)
+check(#heard("body") == 0 and not isHidden(body), "no hit after the death")
+client.release(held)
+body:Destroy()
+body = client.character(me)
+start(me, 12)
+me:SetAttribute("TransformState", "Transformed")
+frames(0.3)
+click()
+client.frame(FRAME)
+check(heard("body")[1].value == 1 and heard("body")[1].who == body, "the new body starts with the first hit")
+stop(me)
+stop(rival)
+frames(6)
+his:Destroy()
+rival:Destroy()
+frames(0.1)
+nothingLeft("after the hits")
+check(picture(body) == before, "avatar as before after the hits")
+table.clear(client.warnings)
+
+-- 6. storms -------------------------------------------------------------------------------------------------------------------------
 local players = client.game.Players
 local others = {}
 local function join()
-	local who = Mock.make("Player", "Joueur" .. #others, players)
+	local who = Mock.make("Player", "Joueur" .. #others, players, { UserId = math.random(100, 1e6) })
 	Mock.make("Backpack", "Backpack", who)
 	table.insert(others, who)
 	return who
@@ -462,6 +776,23 @@ local function storm(seconds, risky)
 					client.frame(1 / 30)
 					character.Parent = client.workspace
 				end
+			elseif who.Character and chance(0.05) then -- hits, blows, landings
+				if who == me then
+					local input = client.press("MouseButton1", nil, chance(0.1))
+					if chance(0.7) then
+						client.release(input)
+					end
+				end
+				if chance(0.8) then
+					who.Character:SetAttribute("StrikeIndex", math.random(1, 4))
+					who.Character:SetAttribute("StrikeStart", client.now - math.random() * 0.6)
+				else
+					who.Character:SetAttribute("StrikeStart", nil)
+				end
+				Mock.fire(client.shared.Remotes.Impact, "OnClientEvent", who.UserId, math.random(1, 4), Vector3.new(0, 4, 0), me.Character)
+				if last then
+					last.landed += 1
+				end
 			elseif index > 1 and chance(0.003) then
 				if who.Character then
 					pictures[who.Character] = nil
@@ -491,10 +822,11 @@ for round = 1, 12 do
 end
 check(client.drift < 1e-4, "the camera never drifted")
 
--- 6. stopped in full action -----------------------------------------------------------------------------------------------------------
+-- 7. stopped in full action -----------------------------------------------------------------------------------------------------------
 start(me, 3)
 frames(1)
 Controller.stop()
+Input.stop()
 nothingLeft("after stop")
 check(client.game.SoundService:FindFirstChild("TransformationSoundReady") == nil, "the spare sound is gone")
 check(picture(me.Character) == pictures[me.Character], "avatar as before after stop")

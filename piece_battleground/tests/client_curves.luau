@@ -1,4 +1,4 @@
--- Pure parts of the client: the camera of the 9 seconds and the smoothing of the movement.    lune run tests/client_curves
+-- Pure parts of the client: the camera of the 9 seconds, the landings and the smoothing of the movement.    lune run tests/client_curves
 local roblox = require("@lune/roblox")
 local Mock = require("./client_mock")
 local CFrame, Vector3 = Mock.CFrame, roblox.Vector3
@@ -99,6 +99,51 @@ check(quickest < 290, `never spins too fast: {quickest}`)
 check(calmest < 90, `goes back slowly: {calmest}`)
 print(`camera: fastest {fastest // 1} studs/s, {quickest // 1} deg/s, {calmest // 1} on the way back, nearest {nearest * 10 // 1 / 10} studs`)
 check(CameraRig.falloff(0) <= 0.45 and CameraRig.falloff(200) == 0, "weak shake for the others")
+
+-- the landings: one rhythm from 5 s to the stance, that the clock of the body carries on
+local Timeline, Poses, Config = client.module("Timeline"), client.module("Poses"), client.module("Config")
+local landings, period = Timeline.LANDINGS, Config.Animation.IdlePeriod
+check(#landings == 3 and landings[1] > Timeline.BOUNCE_START and landings[3] < Timeline.DURATION, "three landings before the end")
+check(math.abs(landings[2] - landings[1] - period) < 0.02, "the second one comes a period after the first")
+check(landings[3] > Timeline.SHOCK + 0.4 and landings[3] - landings[2] > period, "the last one waits for the release")
+for i, landing in landings do
+	check(Poses.beat(landing - 0.002) == i - 1 and Poses.beat(landing + 0.002) == i, `landing {i} is counted`)
+end
+check(Poses.phase(landings[3]) == 0 and math.abs(Poses.phase(landings[3] + period) - 1) < 1e-6, "then the clock of the idle goes on from the last one")
+local strength = Timeline.bounce(1)
+for i = 1, 10 * 240 do
+	local t = 1 + i / 240
+	local much = Timeline.bounce(t)
+	check(much >= 0 and much <= 1 and math.abs(much - strength) * 240 < 4, `the strength of the landings is smooth at {t} s`)
+	check(t > 5 or much == 0, "nothing before 5 s")
+	strength = much
+end
+-- the body at each landing: on the ground there, and only there
+local pose = Poses.new()
+local function height(t)
+	Poses.transformation(t, pose)
+	return pose.Air.Y + math.min(pose.RFoot.Y, pose.LFoot.Y)
+end
+for i, landing in landings do
+	check(math.abs(height(landing + 0.01)) < 0.03, `toes on the ground at landing {i}: {height(landing + 0.01)}`)
+	check(height(landing - 0.1) > 0.15 and height(landing + 0.15) > 0.2, `and only for an instant at landing {i}`)
+end
+local usual = Config.Animation.HoverHeight
+local standing = math.min(Poses.Stance.RFoot.Y, Poses.Stance.LFoot.Y) -- the lowest foot of the stance, on the ground
+for _, other in { 0.5, 1.6, usual } do -- the setting can change: never in the ground, still on time
+	Config.Animation.HoverHeight = other
+	for i = 0, 4 * 240 do
+		local t = 5.1 + i / 240
+		check(height(t) > standing - 0.001 and height(t) < other + 0.4, `over the ground at {t} s, set to {other}: {height(t)}`)
+	end
+	check(height(7.9) > 0.1 * other and height(7.9) < 0.6 * other, `the charge is low, set to {other}: {height(7.9)}`)
+	check(math.abs(height(landings[2] + 0.01)) < 0.03, `still lands on time, set to {other}`)
+end
+for i = 0, 240 do
+	local t = 5.6 + 1.1 * i / 240
+	check(height(t) > 0.5 and height(t) < 1.5, `hangs between two landings at {t} s: {height(t)}`)
+end
+check(Timeline.bounce(landings[1]) < Timeline.bounce(landings[2]) and Timeline.bounce(landings[2]) < Timeline.bounce(landings[3]) and Timeline.bounce(landings[3]) > 0.99, "each landing stronger than the one before")
 
 -- movement: same result at any frame rate, no overshoot, safe with bad values
 local function run(rate)

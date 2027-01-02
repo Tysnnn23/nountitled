@@ -19,6 +19,7 @@ type Fields = {
 export type AvatarVisibility = typeof(setmetatable({} :: Fields, AvatarVisibility))
 
 local FADED = { "BasePart", "Decal", "ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles" }
+local STEPS = "Running" -- the sound of its steps, that the default scripts of Roblox put in every body: the fighter never walks
 local SWITCHED: { [string]: string } =
 	{ Light = "Enabled", Highlight = "Enabled", SurfaceGui = "Enabled", ForceField = "Visible" }
 
@@ -33,6 +34,9 @@ local function cover(item: Instance): (string?, any)
 		if item:IsA(class) then
 			return property, false
 		end
+	end
+	if item.Name == STEPS and (item:IsA("Sound") or item:IsA("AudioPlayer")) then
+		return "Volume", 0
 	end
 	return nil, nil
 end

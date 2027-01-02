@@ -53,7 +53,7 @@ local methods = {}
 local EVENTS = {
 	ChildAdded = true, ChildRemoved = true, DescendantAdded = true, DescendantRemoving = true, Activated = true,
 	Ended = true, Loaded = true, CharacterAdded = true, CharacterRemoving = true, PreRender = true, PreSimulation = true, PostSimulation = true,
-	OnClientEvent = true, StateChanged = true, Destroying = true,
+	OnClientEvent = true, StateChanged = true, Destroying = true, InputBegan = true, InputEnded = true, WindowFocusReleased = true,
 }
 local EXTRA = { -- read-only or engine values that a test may set
 	Sound = { IsLoaded = true, TimeLength = 0 },
@@ -65,6 +65,7 @@ local EXTRA = { -- read-only or engine values that a test may set
 	ScreenGui = { AbsoluteSize = roblox.Vector2.new(1280, 720) },
 	GuiService = { ReducedMotionEnabled = false },
 	UserInputService = { VREnabled = false, TouchEnabled = false, KeyboardEnabled = true, PreferredInput = false },
+	InputObject = { Position = roblox.Vector3.zero, UserInputType = false, KeyCode = roblox.Enum.KeyCode.Unknown, UserInputState = false },
 	Players = { LocalPlayer = false },
 	Player = { Character = false, Team = false },
 }
@@ -194,6 +195,9 @@ function Mock.extend(item, members) -- methods of a service, for instance
 	end
 	return item
 end
+function Mock.fire(item, event, ...)
+	state[item].events[event]:Fire(...)
+end
 function Mock.values(item)
 	return state[item].values
 end
@@ -321,9 +325,13 @@ Mock.CFrame = setmetatable({
 }, { __index = roblox.CFrame })
 
 -- World -------------------------------------------------------------------------------------------------------------------
+-- client.floor(x, z): height of the ground there, or nil for a hole; flat and at 0 by default.
 -- fakes: { ["Rig"] = module table } replace files of src/.
 function Mock.client(fakes)
-	local client = { now = 1000, bound = {}, warnings = {}, requests = {}, binds = {}, preloaded = {}, walls = nil, ground = true, sea = nil, near = {} }
+	local client = { now = 1000, bound = {}, warnings = {}, requests = {}, binds = {}, boundKeys = {}, preloaded = {}, later = {}, walls = nil, ground = true, tagged = {},
+		floor = function(): number?
+			return 0
+		end, sea = nil, near = {} }
 	local make, extend = Mock.make, Mock.extend
 	local game = Instance.new("DataModel")
 	local services = {}
@@ -336,6 +344,11 @@ function Mock.client(fakes)
 			return client.now
 		end,
 		Spherecast = function(_, from, radius, direction)
+			if direction.X == 0 and direction.Z == 0 and direction.Y < 0 then -- what is under somebody
+				local height = client.ground and client.floor(from.X, from.Z)
+				local drop = height and from.Y - height - radius
+				return if drop and drop >= 0 and drop <= -direction.Y then { Distance = drop } else nil
+			end
 			local hit = client.walls and client.walls(from, direction.Unit, direction.Magnitude, radius)
 			return hit and { Distance = hit } or nil
 		end,
@@ -381,17 +394,30 @@ function Mock.client(fakes)
 	service("GuiService")
 	service("UserInputService")
 	service("SoundService")
+	service("CollectionService", {
+		GetTagged = function()
+			return client.tagged
+		end,
+	})
 	service("ContentProvider", {
 		PreloadAsync = function(_, list)
 			client.preloaded = list
 		end,
 	})
 	service("ContextActionService", {
-		BindAction = function(_, name, callback)
+		BindAction = function(_, name, callback, _, ...)
 			client.binds[name] = callback
+			for _, key in { ... } do
+				client.boundKeys[key] = name
+			end
 		end,
 		UnbindAction = function(_, name)
 			client.binds[name] = nil
+			for key, action in client.boundKeys do
+				if action == name then
+					client.boundKeys[key] = nil
+				end
+			end
 		end,
 	})
 	client.bag = true
@@ -471,6 +497,9 @@ function Mock.client(fakes)
 			defer = function(callback, ...)
 				callback(...)
 			end,
+			delay = function(seconds, callback, ...)
+				table.insert(client.later, { at = client.now + seconds, callback = callback, arguments = { ... } })
+			end,
 		},
 		warn = function(...)
 			table.insert(client.warnings, table.concat({ ... }, " "))
@@ -504,6 +533,34 @@ function Mock.client(fakes)
 		return loaded[module]
 	end
 	client.game, client.workspace, client.run = game, workspace, run
+
+	local function act(input) -- the keys bound with ContextActionService
+		local name = client.boundKeys[input.KeyCode]
+		if name then
+			client.binds[name](name, input.UserInputState, input)
+		end
+	end
+
+	-- A finger, a button of the mouse or of a gamepad: input = client.press(type, key, isProcessed) ; client.release(input)
+	function client.press(kind, code, isProcessed, item)
+		local input = make("InputObject", "InputObject", nil, {
+			UserInputType = Mock.Enum.UserInputType[kind],
+			KeyCode = if code then Mock.Enum.KeyCode[code] else Mock.Enum.KeyCode.Unknown,
+			UserInputState = Mock.Enum.UserInputState.Begin,
+		})
+		if item then
+			state[item].events.InputBegan:Fire(input)
+		end
+		act(input)
+		-- the default controls bind the right trigger to the tools (BindActivate): the engine always calls it processed
+		state[services.UserInputService].events.InputBegan:Fire(input, isProcessed == true or item ~= nil or code == "ButtonR2")
+		return input
+	end
+	function client.release(input)
+		input.UserInputState = Mock.Enum.UserInputState.End
+		act(input)
+		state[services.UserInputService].events.InputEnded:Fire(input, false)
+	end
 	client.require = environment.require
 	function client.module(name)
 		return environment.require(client.scripts:FindFirstChild(name) or client.shared:FindFirstChild(name))
@@ -521,6 +578,12 @@ function Mock.client(fakes)
 	end
 	function client.frame(dt)
 		client.now += dt
+		for i = #client.later, 1, -1 do -- task.delay
+			if client.later[i].at <= client.now then
+				local entry = table.remove(client.later, i)
+				entry.callback(unpack(entry.arguments))
+			end
+		end
 		local steps = {}
 		for _, entry in client.bound do
 			table.insert(steps, entry)
@@ -560,7 +623,7 @@ function Mock.client(fakes)
 	function client.character(who)
 		local model = make("Model", who.Name, nil)
 		local root = make("Part", "HumanoidRootPart", model, { CFrame = roblox.CFrame.new(0, 3, 0), Transparency = 1 })
-		extend(make("Humanoid", "Humanoid", model, { HipHeight = 2, RigType = roblox.Enum.HumanoidRigType.R15, CameraOffset = roblox.Vector3.new(0, 0.25, 0) }), {
+		extend(make("Humanoid", "Humanoid", model, { HipHeight = 2, RigType = roblox.Enum.HumanoidRigType.R15, CameraOffset = roblox.Vector3.new(0, 0.25, 0), WalkSpeed = 16, AutoRotate = true, MoveDirection = roblox.Vector3.zero }), {
 			states = {},
 			GetStateEnabled = function(humanoid, which)
 				return humanoid.states[which] ~= false

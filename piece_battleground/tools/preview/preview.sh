@@ -4,7 +4,7 @@
 #   tools/preview/preview.sh sheet <scene> <out.png> [options of render.py]     e.g. --view "-30,6;90,2" --frames ::8 --cols 9 --cell 220
 #   tools/preview/preview.sh movie <scene> <out.mp4> [options of render.py]     e.g. --view "-25,5" --cell 540
 #
-# Scenes: all (the 9 seconds, idle, walk, run, jump), transformation, avatar, idle, walk, run, strafe, back, jump.
+# Scenes: all (the 9 seconds, idle, walk, run, jump), transformation, avatar, idle, walk, run, strafe, back, jump, strikes, strikes_run, stance.
 # Needs lune, python with bpy and Pillow, and ffmpeg for a movie.
 # Can be set: TOOLS (folder of lune), PYTHON, FIGHTER_BLEND, FIGHTER_SKELETON, FPS (30), IMPORT (plain or turned), JOBS (2), CORES per job (2).
 set -e

@@ -1,11 +1,18 @@
 -- Tests of the effects with the real modules:  lune run tests/fx
+-- Only some of them:  lune run tests/fx "the scarf"    or the first third of them, in turn:  lune run tests/fx 1/3
 local process = require("@lune/process")
 local roblox = require("@lune/roblox")
 local Mock = require("./fx_mock")
 local Vector3, CFrame = roblox.Vector3, roblox.CFrame
 
-local passed, failed = 0, 0
+local passed, failed, index = 0, 0, 0
 local function test(name, body)
+	local wanted = process.args[1] or ""
+	local part, parts = string.match(wanted, "^(%d+)/(%d+)$")
+	index += 1
+	if if part then index % tonumber(parts) ~= tonumber(part) % tonumber(parts) else not string.find(name, wanted, 1, true) then
+		return
+	end
 	local began = os.clock()
 	local ok, note = xpcall(body, function(message)
 		return tostring(message) .. "\n" .. debug.traceback()
@@ -75,6 +82,15 @@ local function seen(world)
 	end
 	return names, dump
 end
+local function wave(world) -- the ring of the shockwave: the widest one
+	local best = nil
+	for _, item in world.workspace:GetDescendants() do
+		if item.Name == "Ring" and item:IsA("MeshPart") and item.Transparency < 1 and (not best or item.Size.X > best.Size.X) then
+			best = item
+		end
+	end
+	return best
+end
 local function away(a) -- distance from the axis of the fighter
 	return math.sqrt(a[1] ^ 2 + a[3] ^ 2)
 end
@@ -109,11 +125,17 @@ for _, fps in { 60, 20 } do
 	for quality = 1, 3 do
 		test(`0 to 12 s at {fps} fps, quality {quality}`, function()
 			local world, fx = start({ height = HILL, longest = true }, quality)
-			local made = 0
+			local made, before, late, rest = 0, 0, 0, nil
 			local atSwap = 0
 			local rays = 0
 			local _, cost = play(world, fx, fps, 0, 12, function(t)
-				made = if made == 0 then world.created else made -- all the stock is there after the first frame
+				if made == 0 then
+					made = world.created -- the stock of the nine seconds is there after the first frame
+				elseif t >= 9 and not rest then
+					rest = world.created -- and the stock of what follows after its first frame
+					late = math.max(0, before - made - 6) -- 6: the body of the test
+				end
+				before = world.created
 				rays = math.max(rays, world.raycasts)
 				world.raycasts = 0
 				if t >= 1 and t < 1.2 then
@@ -121,11 +143,11 @@ for _, fps in { 60, 20 } do
 				end
 			end)
 			assert(world.peak < CAP[quality], `{world.peak} living particles`)
-			local extra = world.created - made - 6 -- the body of the test
+			local extra = world.created - rest + late
 			assert(extra <= 0, `{extra} instances made while playing`)
 			fx:Destroy()
 			clean(world)
-			return `peak {world.peak} particles, {atSwap} at the swap, {made} instances, at most {rays} rays in a frame, {math.floor(cost * 1000)} us per frame here`
+			return `peak {world.peak} particles, {atSwap} at the swap, {made} then {rest - made} instances, at most {rays} rays in a frame, {math.floor(cost * 1000)} us per frame here`
 		end)
 	end
 end
@@ -136,7 +158,7 @@ test("the shockwave is where Timeline says", function()
 	play(world, fx, 60, 7.5, 9.1, function(t)
 		local wanted = world.Timeline.shock(t) * 35
 		if t > 8.02 and t < 8.95 then
-			local ring = world.workspace:FindFirstChild("Ring", true)
+			local ring = wave(world)
 			assert(math.abs(ring.Size.X / 2 - wanted) < 0.02, `ring {ring.Size.X / 2} instead of {wanted}`)
 			for _, beam in world.dump().beams do
 				if beam.texture == "TEX_Shock" then
@@ -416,6 +438,11 @@ test("the smoke of the shoulders never stops after the release", function()
 						high += if beam.a[2] > 4 then smoke else 0
 					end
 				end
+				for _, part in world.dump().parts do -- the scarf, which takes the place of the ribbons after the nine seconds
+					if t > 9 and (part.name == "PuffA" or part.name == "PuffB") then
+						high += if part.frame[2] > 4 then part.size[1] * 0.3 else 0
+					end
+				end
 				assert(high > 1, `{high} studs of smoke above the chest at {t}, quality {quality}`)
 				assert(not last or t < 8.3 or math.abs(amount - last) < 4, `the smoke jumps from {last} to {amount} at {t}`)
 				last = amount
@@ -497,7 +524,11 @@ test("the shockwave rises outside the body, stays strong until the edge and neve
 				assert(t < 8.3, `{p.name} stays until {t}`)
 			end
 		end
-		rings = math.max(rings, names.Ring or 0)
+		local count = 0
+		for _, part in dump.parts do
+			count += if part.name == "Ring" and part.size[1] > 8.5 then 1 else 0 -- smaller: the toes
+		end
+		rings = math.max(rings, count)
 		for _, beam in dump.beams do
 			if beam.texture == "TEX_Shock" and share < 0.88 then
 				local high, out = beam.width[1] / 2, Vector3.new(beam.a[1], 0, beam.a[3]).Unit
@@ -586,8 +617,8 @@ test("cracks do not hang in the air, the wave crosses a crate and leans on a slo
 		return x * 0.25, false
 	end }, 3)
 	play(world, fx, 60, 7.5, 8.6)
-	local ring = world.workspace:FindFirstChild("Ring", true)
-	assert(ring.Transparency < 0.05, "the ring is hidden on a plain slope")
+	local ring = wave(world)
+	assert(ring and ring.Transparency < 0.05, "the ring is hidden on a plain slope")
 	assert(math.abs(ring.CFrame.YVector:Dot(Vector3.new(-0.25, 1, 0).Unit)) > 0.995, `the ring looks at {ring.CFrame.YVector} on a slope`)
 	fx:Destroy()
 	clean(world)
@@ -603,7 +634,7 @@ test("what the nine seconds need is thrown away after them", function()
 		most = math.max(most, count(world))
 	end)
 	local after = count(world)
-	assert(after < most * 0.5, `{after} instances out of {most} are kept`)
+	assert(after < most * 0.55, `{after} instances out of {most} are kept`)
 	fx:Destroy()
 	clean(world)
 	world, fx = start({ height = FLAT }, 3)
@@ -629,6 +660,398 @@ test("nothing beyond 300 studs, and it comes back", function()
 	clean(world)
 end)
 
+-- Once transformed -----------------------------------------------------------------------------------------------------------
+
+-- A player already transformed: world, fx and a function that runs some seconds. Options of run: fps, speed (studs per second forward),
+-- hit (1 to 4) and age (when it is first heard of), body (frames per second of the body alone), each(clock, dt).
+local function rested(quality, options)
+	local world, fx = start(options or { height = FLAT }, quality)
+	world.camera.CFrame = Mock.CFrame.lookAt(Vector3.new(4, 8, 12), Vector3.new(0, 5, 0))
+	local rig = world.rig()
+	fx:SetRig(rig)
+	local t = 9
+	local function run(seconds, o)
+		local o, clock = o or {}, 0
+		local dt = 1 / (o.fps or 60)
+		local age = o.age or 0
+		if o.hit then
+			fx:Strike(o.hit, age)
+		end
+		while clock < seconds do
+			clock += dt
+			t += dt
+			world.root.CFrame += Vector3.new(0, 0, -(o.speed or 0) * dt)
+			world.root._data.AssemblyLinearVelocity = Vector3.new(0, 0, -(o.speed or 0))
+			world.camera.CFrame += Vector3.new(0, 0, -(o.speed or 0) * dt)
+			rig:Play(t)
+			age += dt
+			if o.hit then
+				rig:Swing(o.hit, if o.body then math.floor(age * o.body) / o.body else age)
+			end
+			fx:Transformed(dt)
+			world.step(dt)
+			if o.each then
+				o.each(clock, dt, age)
+			end
+		end
+	end
+	return world, fx, run, rig
+end
+local function blades(world) -- the white beams of the cuts
+	local list = {}
+	for _, beam in world.dump().beams do
+		if beam.texture == "TEX_White" or beam.texture == "" then -- "": without the imported pictures
+			table.insert(list, beam)
+		end
+	end
+	return list
+end
+local function lumps(world)
+	local list = {}
+	for _, part in world.dump().parts do
+		if part.name == "PuffA" or part.name == "PuffB" then
+			table.insert(list, { at = Vector3.new(part.frame[1], part.frame[2], part.frame[3]), size = math.min(part.size[1], part.size[2]), long = math.max(part.size[1], part.size[2]) })
+		end
+	end
+	return list
+end
+local function named(world, name) -- living particles of this name
+	local count = 0
+	for _, p in world.particles do
+		count += if p.from.Name == name then 1 else 0
+	end
+	return count
+end
+
+test("a blow draws one white cut along the way of the fist, the same at 30, 60 and 144 fps, gone in time", function()
+	local notes = {}
+	for quality = 1, 3 do
+		for index = 1, 4 do
+			local reach = {}
+			for _, fps in { 30, 60, 144 } do
+				local world, fx, run = rested(quality)
+				run(0.5)
+				local hit, life = world.Config.Strike.Hits[index], world.Config.Effects.StreakLife
+				local first, last, longest, middle = nil, 0, 0, Vector3.zero
+				run(hit.Length, { hit = index, fps = fps, each = function(_, dt, age)
+					local list = blades(world)
+					if #list == 0 then
+						return
+					end
+					first, last = first or age, age
+					local far = 0
+					for _, beam in list do
+						assert(beam.color[1] > 0.99 and beam.alpha > 0.05, "a cut that is not white")
+						assert(math.max(beam.width[1], beam.width[2]) < 2.6, `a blade {beam.width[2]} studs wide`)
+						for _, at in { beam.a, beam.b } do
+							local place = Vector3.new(at[1], at[2], at[3])
+							assert(place.Magnitude < 20, `a cut {place} away from the fighter`)
+							assert(place.Y > 1, "a cut in the floor")
+							far = math.max(far, away(at))
+							middle += if age == first then place * Vector3.new(1, 0, 1) else Vector3.zero -- it starts beside the arm
+						end
+						longest = math.max(longest, (Vector3.new(beam.a[1], beam.a[2], beam.a[3]) - Vector3.new(beam.b[1], beam.b[2], beam.b[3])).Magnitude)
+					end
+					reach[fps] = math.max(reach[fps] or 0, far)
+				end })
+				local side = if world.Config.Effects.StrikeFists[index] == "RightFist" then 1 else -1
+				assert(first and first > hit.At - 0.08 and first < hit.At + 1 / fps + 0.001, `hit {index} at {fps} fps: the cut starts at {first}`)
+				assert(last < hit.At + life + 2 / fps + 0.02, `hit {index} at {fps} fps: the cut stays until {last}`)
+				assert(last - first > 0.12, `hit {index} at {fps} fps: seen for {last - first} s`)
+				assert(longest > 5, `hit {index} at {fps} fps: {longest} studs long`)
+				assert(middle.X * side > 0, `hit {index} at {fps} fps: the cut is on the wrong side, {middle}`)
+				run(0.1)
+				assert(#blades(world) == 0, "something stays of the cut")
+				fx:Destroy()
+				clean(world)
+			end
+			assert(math.abs(reach[30] - reach[144]) < 3, `hit {index}: {reach[30]} studs at 30 fps, {reach[144]} at 144`)
+			notes[index] = math.floor(reach[60] * 10) / 10
+		end
+	end
+	return `reach {table.concat(notes, ", ")} studs`
+end)
+
+test("blows in a row, heard of late, cut short, or without a swing", function()
+	for quality = 1, 3 do
+		local world, fx, run = rested(quality)
+		run(1)
+		local before = world.created
+		for _ = 1, 3 do
+			for index = 1, 4 do -- each one interrupts the end of the one before
+				local hit = world.Config.Strike.Hits[index]
+				local isSeen = false
+				run(hit.At + 0.06, { hit = index, each = function()
+					isSeen = isSeen or #blades(world) > 0
+				end })
+				assert(isSeen, `no cut for hit {index} in a series`)
+				fx:Impact(world.root.CFrame.Position + Vector3.new(0, 0, -8), index)
+			end
+		end
+		assert(world.created == before, `{world.created - before} instances made by the blows`)
+		run(0.8)
+		assert(#blades(world) == 0, "a cut stays after the series")
+		-- heard of after the blow: nothing to follow any more, and nothing that stays
+		for _, age in { 0.3, 0.6, 5 } do
+			run(0.5, { hit = 1, age = age })
+			assert(#blades(world) == 0, `a cut that stays, first heard of at {age}`)
+		end
+		-- the fist does not move: no cut
+		fx:Strike(2, 0)
+		run(0.5, { each = function()
+			assert(#blades(world) == 0, "a cut without a swing")
+		end })
+		-- the body moves 30 times per second, the effects 144 times
+		local seen = 0
+		run(0.43, { fps = 144, hit = 1, body = 30, each = function()
+			seen = math.max(seen, #blades(world))
+		end })
+		assert(seen >= ({ 7, 10, 13 })[quality], `{seen} blades when the body skips frames`)
+		run(0.2)
+		assert(#blades(world) == 0, "a cut stays")
+		fx:Strike(0, 0)
+		fx:Strike(9, 0)
+		run(0.2)
+		-- stopped at every moment of a blow
+		fx:Destroy()
+		clean(world)
+		for i = 1, 12 do
+			local other, effects, go = rested(quality)
+			go(0.2)
+			go(i * 0.035, { hit = i % 4 + 1 })
+			effects:Impact(Vector3.new(0, 3, -8), i % 4 + 1)
+			go(0.02)
+			effects:Destroy()
+			clean(other)
+			effects:Strike(1, 0)
+			effects:Impact(Vector3.zero, 1)
+			clean(other)
+		end
+	end
+end)
+
+test("a blow that lands: short, white, its star behind the enemy; warm for the last hit only", function()
+	for quality = 1, 3 do
+		for index = 1, 4 do
+			local world, fx, run = rested(quality)
+			run(1)
+			local isLast = world.Config.Strike.Hits[index].Throw ~= nil
+			local at = Vector3.new(0, 3, -9)
+			fx:Impact(at, index)
+			assert(named(world, "Star") > 0 and named(world, "Heart") == 1 and named(world, "Ray") > 2 and named(world, "Fleck") > 0, "a piece is missing")
+			local ring, light, star, widest = 0, 0, 0, 0
+			run(0.5, { each = function(clock)
+				local dump = world.dump()
+				for _, p in dump.particles do
+					if p.name == "Star" then
+						assert(p.z <= -2, "the star hides the enemy")
+						star, widest = clock, math.max(widest, p.size)
+					elseif p.name == "Heart" then
+						assert(clock < 0.12, `the heart hides the enemy until {clock}`)
+						assert((p.color[3] < 0.5) == isLast, `hit {index}: heart of colour {p.color[1]}, {p.color[2]}, {p.color[3]}`)
+					elseif p.name == "Warmth" then
+						assert(isLast and p.z < 0, "a warm light for a first hit")
+					elseif p.name == "Fleck" then
+						assert(p.color[1] < 0.2, "the sparks are not dark")
+					end
+					if p.name == "Ray" or p.name == "Fleck" or p.name == "Warmth" then
+						assert(clock < 0.4, `{p.name} is still there at {clock}`)
+					end
+				end
+				for _, part in dump.parts do
+					if part.name == "Ring" and part.frame[2] > 1 then
+						ring = math.max(ring, part.size[1] / 2)
+						assert(clock < 0.36, "the ring stays")
+					end
+				end
+				light = math.max(light, dump.light or 0)
+			end })
+			assert(star < 0.2 and widest > (if isLast then 13 else 8) and widest < 19, `a star of {widest} studs until {star}`)
+			assert(ring > (if isLast then 6 else 3) and ring < 8, `a ring of {ring} studs`)
+			assert((light > 0) == isLast, `a light of {light} for hit {index}`)
+			assert(not world.dump().light, "the light stays on")
+			fx:Destroy()
+			clean(world)
+		end
+	end
+end)
+
+test("eight enemies at once: each has its star, within the budget, and no flash when the player wants less motion", function()
+	for quality = 1, 3 do
+		local world, fx, run = rested(quality)
+		run(1)
+		local before = world.created
+		for i = 1, 8 do
+			fx:Impact(Vector3.new(i - 4.5, 3, -9), 4)
+		end
+		run(1 / 60)
+		assert(named(world, "Star") >= 8, `{named(world, "Star")} stars for 8 enemies`)
+		assert(world.peak < CAP[quality], `{world.peak} living particles`)
+		assert(world.created == before, "instances made by the blows")
+		run(0.6)
+		assert(named(world, "Star") + named(world, "Ray") + named(world, "Fleck") + named(world, "Warmth") == 0, "something stays")
+		world.services.GuiService.ReducedMotionEnabled = true
+		fx:Impact(Vector3.new(0, 3, -9), 4)
+		assert(named(world, "Star") + named(world, "Heart") + named(world, "Warmth") == 0 and named(world, "Ray") > 0, "a flash for who asked for none")
+		run(0.1, { each = function()
+			assert(not world.dump().light, "a flash of light for who asked for none")
+		end })
+		fx:Destroy()
+		clean(world)
+	end
+end)
+
+test("the toes: a tiny star and a thin ring at each touch, in the nine seconds and after, and no dust", function()
+	for quality = 1, 3 do
+		local world, fx = start({ height = FLAT }, quality)
+		local touches, known, landed, dust = 0, {}, 0, 0
+		local rig = play(world, fx, 60, 4.5, 14, function(t, body)
+			for _, p in world.particles do
+				if known[p] then
+					continue
+				end
+				known[p] = true
+				if p.from.Name == "Tap" then
+					touches += 1
+					assert(p.at.Y > 0 and p.at.Y < 0.5 and away({ p.at.X, 0, p.at.Z }) < 3, `a star at {p.at}`)
+					assert(body.landed == landed + 1, "a star without a touch")
+					landed = body.landed
+				elseif t > 9.1 and string.sub(p.from.Name, 1, 4) == "Dust" then
+					dust += 1
+				end
+			end
+		end)
+		assert(touches == rig.landed and touches >= 6, `{touches} stars for {rig.landed} touches`)
+		assert(dust == 0, `{dust} grains of dust`)
+		fx:Destroy()
+		clean(world)
+		-- a real fall raises dust
+		local other, effects, run, body = rested(quality)
+		run(0.5)
+		other.root._data.AssemblyLinearVelocity = Vector3.new(0, -70, 0)
+		effects:Transformed(1 / 60)
+		other.root._data.AssemblyLinearVelocity = Vector3.zero
+		body.landed += 1
+		effects:Transformed(1 / 60)
+		assert(named(other, "Dust") + named(other, "DustB") > 0, "no dust after a fall")
+		effects:Destroy()
+		clean(other)
+	end
+end)
+
+test("the scarf: one unbroken loop, always there, that follows a run and leaves the face, the fists and the floor free", function()
+	local notes = {}
+	for quality = 1, 3 do
+		for _, fps in { 30, 60, 144 } do
+			for _, speed in { 0, 34 } do
+				local world, fx, run, rig = rested(quality)
+				run(1.2, { fps = fps, speed = speed }) -- it grows
+				local count, farthest, last = 0, 0, nil
+				run(2, { fps = fps, speed = speed, each = function(clock, dt)
+					local list = lumps(world)
+					count = math.max(count, #list)
+					assert(#list == count, `{#list} lumps out of {count} at {clock}`)
+					local eye, root = world.camera.CFrame.Position, world.root.CFrame.Position
+					local head = rig:Point("Head").Position
+					for i, one in list do
+						local nearest = math.huge
+						for j, other in list do
+							nearest = if i == j then nearest else math.min(nearest, (one.at - other.at).Magnitude - (one.long + other.long) / 2)
+						end
+						assert(nearest < 0.3, `a hole of {nearest} studs in the scarf at {clock}, {fps} fps, speed {speed}`)
+						assert(one.at.Y - one.size / 2 > 0, `smoke in the floor, at {one.at}`)
+						assert(apart(eye, head, one.at) > 1.2 or (eye - one.at).Magnitude > (eye - head).Magnitude, "smoke on the head")
+						farthest = math.max(farthest, (one.at - root).Magnitude)
+						if last and last[i] then
+							assert((one.at - last[i] - Vector3.new(0, 0, -speed * dt)).Magnitude < 24 * dt + 0.1, `a lump jumps at {clock}`)
+						end
+					end
+					last = {}
+					for i, one in list do
+						last[i] = one.at
+					end
+				end })
+				assert(count >= ({ 16, 22, 30 })[quality], `{count} lumps, quality {quality}`)
+				assert(farthest < 11, `a lump {farthest} studs from the fighter at {speed} studs/s`)
+				notes[if speed == 0 then 1 else 2] = math.floor(farthest * 10) / 10
+				fx:Destroy()
+				clean(world)
+			end
+		end
+	end
+	return `at most {notes[1]} studs away standing, {notes[2]} running`
+end)
+
+test("the wind: lines and torn smoke only when he runs, pale blue and white wisps from time to time", function()
+	for quality = 1, 3 do
+		local counts = {}
+		for _, speed in { 0, 34 } do
+			local world, fx, run = rested(quality)
+			run(1)
+			local torn, frames, seen = 0, 0, { TEX_Wind = 0, blue = 0, wisp = 0 }
+			run(4, { speed = speed, each = function()
+				frames += 1
+				torn += named(world, "Torn")
+				for _, beam in world.dump().beams do
+					seen.TEX_Wind += if beam.texture == "TEX_Wind" then 1 else 0
+					seen.blue += if beam.texture ~= "TEX_Wind" and beam.color[1] < 0.7 then 1 else 0
+					seen.wisp += if beam.color[1] > 0.95 then 1 else 0
+				end
+			end })
+			assert(seen.blue > frames * 0.1 and seen.wisp > frames * 0.1, `{seen.blue} pale blue lights and {seen.wisp} wisps in {frames} frames, quality {quality}`)
+			assert(world.peak < CAP[quality], `{world.peak} living particles`)
+			counts[speed] = { torn / frames, seen.TEX_Wind / frames }
+			fx:Destroy()
+			clean(world)
+		end
+		assert(counts[0][1] == 0 and counts[0][2] == 0, "the wind of a run around a fighter who stands")
+		local world, fx, run = rested(quality) -- the slide of a blow is not a run
+		run(1)
+		local function calm()
+			assert(named(world, "Torn") == 0, "smoke torn off by the slide of a blow")
+		end
+		run(0.16, { hit = 4, speed = 26, each = calm })
+		run(0.5, { each = calm })
+		fx:Destroy()
+		clean(world)
+		assert(counts[34][1] > 0.8 and counts[34][2] > 0.3, `{counts[34][1]} puffs and {counts[34][2]} lines of wind, quality {quality}`)
+	end
+end)
+
+test("once transformed: nothing when the camera is far, all of it back after, and a revert in the middle of a blow", function()
+	for quality = 1, 3 do
+		local world, fx, run, rig = rested(quality)
+		run(1.5)
+		local near = world.camera.CFrame
+		run(0.12, { hit = 1 })
+		world.camera.CFrame = CFrame.new(0, 10, 400)
+		run(0.5)
+		fx:Strike(2, 0)
+		fx:Impact(Vector3.new(0, 3, -9), 4)
+		run(0.3, { each = function()
+			local dump = world.dump()
+			assert(#dump.particles + #dump.beams + #dump.parts == 0 and not dump.light, "drawn from too far")
+		end })
+		world.camera.CFrame = near
+		run(0.2)
+		assert(#lumps(world) >= 14, `{#lumps(world)} lumps when the camera is back`)
+		run(0.18, { hit = 4, age = 0.13 })
+		fx:Impact(Vector3.new(0, 3, -9), 4)
+		fx:Revert(world.root.CFrame)
+		rig.dead = true
+		for i = 1, 150 do
+			world.step(1 / 60)
+			world.heartbeat(1 / 60)
+			if i == 60 then
+				local names, dump = seen(world)
+				assert(#blades(world) == 0 and not names.Ring and not names.Star and not dump.light, "the blow stays after the revert")
+				assert(not (names.PuffA or names.PuffB), "the scarf stays after the revert")
+			end
+		end
+		clean(world)
+	end
+end)
+
 test("without any imported asset", function()
 	local world, fx = start({ height = HILL, bare = true }, 3)
 	play(world, fx, 30, 0, 12)
@@ -640,7 +1063,7 @@ end)
 test("meshes imported lying down and twice as big", function()
 	local world, fx = start({ height = FLAT, lying = true }, 3)
 	play(world, fx, 60, 8, 8.5)
-	local ring = world.workspace:FindFirstChild("Ring", true)
+	local ring = wave(world)
 	local up = ring.CFrame.Rotation * Vector3.zAxis
 	assert(up.Y > 0.99 and ring.Size.Z < 1, `{ring.Size}, its thickness looks at {up}`)
 	fx:Destroy()

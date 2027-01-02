@@ -242,7 +242,7 @@ function CameraRig.Show(self: CameraRig, isBent: boolean)
 	end
 end
 
--- A landing of the bounce. power 1 = the local fighter.
+-- A short bump: a landing during the 9 seconds, or a blow given or taken. power 1 is the strongest.
 function CameraRig.Kick(self: CameraRig, power: number)
 	self.kick, self.kickAge = power, 0
 end

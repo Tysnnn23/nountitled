@@ -7,7 +7,7 @@ local CFrame, Vector3 = mock.CFrame, mock.Vector3
 local source = (process.env.GAME_SRC or process.cwd:gsub("[/\\]$", "") .. "/src") .. "/ReplicatedStorage/Transformation"
 local skeleton = process.env.FIGHTER_SKELETON or "/tmp/claude-0/s/791550625914/scratchpad/work/assets/skeleton.json"
 local load = mock.load(source)
-local Rig, Poses, AvatarPose, Config = load("Rig"), load("Poses"), load("AvatarPose"), load("Config")
+local Rig, Poses, AvatarPose, Config, Timeline = load("Rig"), load("Poses"), load("AvatarPose"), load("Config"), load("Timeline")
 
 local failed = 0
 local function check(name: string, ok: boolean, detail: string?)
@@ -56,6 +56,25 @@ do
 	check("every mesh follows the bones, whatever part holds them", frozen == 0, frozen .. " frozen")
 	check("the three imports give the same pose", worst < 0.02 and compared > 1000, string.format("largest difference %.4f", worst))
 	a:Destroy()
+end
+
+-- ------------------------------------------------------------------ the stance is the pose in which the approved model was built
+do
+	local rig = build(PLAIN)
+	rig:Transformation(9, 0)
+	Poses.copy(Poses.Stance, rig.pose)
+	for name, spring in rig.springs do spring.place = nil end -- nothing swings
+	rig:_solve(0)
+	local away, turned, who, most = 0, 0, "", ""
+	for _, name in { "LowerTorso", "UpperTorso", "Head", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperLeg", "RightLowerLeg", "RightFoot", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "Hat", "JacketBack" } do
+		local move = rig.skin[name] -- from the rest pose to the stance: should do nothing
+		local d = (move * rig.rest[name] - rig.rest[name]).Magnitude
+		local angle = math.deg(math.acos(math.clamp((move.XVector.X + move.YVector.Y + move.ZVector.Z - 1) / 2, -1, 1)))
+		if d > away then away, who = d, name end
+		if angle > turned then turned, most = angle, name end
+	end
+	check("the stance is the approved pose of the model", away < 0.1 and turned < 3, string.format("%s %.3f studs away, %s turned by %.1f degrees", who, away, most, turned))
+	rig:Destroy()
 end
 
 -- ------------------------------------------------------------------ safety of the copy
@@ -115,6 +134,52 @@ local function legs(rig): number -- how far a foot is from the shin that carries
 	end
 	return worst
 end
+local function sole(rig): number -- height of the lowest foot above the ground; the legs reach it, see `legs`
+	return (rig.pose.Air.Y + math.min(rig.pose.RFoot.Y, rig.pose.LFoot.Y)) * rig.size
+end
+-- The arms, compared with the stance. Returns: how far out to its side each fist is, as a share of the whole arm (1 = a T); how folded the
+-- left elbow is, in degrees; how close each fist comes to the axis of the trunk, and the left one to the head (the stance: 1).
+local function fromAxis(rig, p: Vector3): number
+	local a, b = rig.skin.LowerTorso * rig.rest.LowerTorso, rig.skin.Head * rig.rest.Head
+	local way = b - a
+	return (p - a - way * math.clamp((p - a):Dot(way) / way:Dot(way), 0, 1)).Magnitude
+end
+local CLOSE
+local function arms(rig)
+	local out = {}
+	local p, rest = rig.points, rig.rest
+	for _, side in { "Right", "Left" } do
+		local shoulder, elbow, fist = p[side .. "Shoulder"], p[side .. "Elbow"], p[side .. "Fist"]
+		local long = (rest[side .. "LowerArm"] - rest[side .. "UpperArm"]).Magnitude + (rest[side .. "Hand"] - rest[side .. "LowerArm"]).Magnitude + 0.95
+		local across = (rig.skin.UpperTorso * CFrame.new()).XVector * (if side == "Right" then 1 else -1)
+		out[side .. "Out"] = (fist - shoulder):Dot(across) / long
+		out[side .. "Fold"] = math.deg(math.acos(math.clamp((elbow - shoulder).Unit:Dot((fist - elbow).Unit), -1, 1)))
+		out[side .. "Trunk"] = fromAxis(rig, fist)
+	end
+	out.Head = (p.LeftFist - p.Head).Magnitude
+	return out
+end
+do
+	local rig = build(PLAIN)
+	rig:Transformation(9, 0)
+	Poses.copy(Poses.Stance, rig.pose)
+	rig:_solve(0)
+	CLOSE = arms(rig)
+	rig:Destroy()
+end
+local function armsWatch()
+	return { RightOut = -9, LeftOut = -9, LeftFold = 999, RightTrunk = 99, LeftTrunk = 99, Head = 99 }
+end
+local function armsSee(worst, rig)
+	local now = arms(rig)
+	for _, name in { "RightOut", "LeftOut" } do worst[name] = math.max(worst[name], now[name]) end
+	worst.LeftFold = math.min(worst.LeftFold, now.LeftFold)
+	for _, name in { "RightTrunk", "LeftTrunk", "Head" } do worst[name] = math.min(worst[name], now[name] / CLOSE[name]) end
+end
+local function armsGood(worst): (boolean, string)
+	return worst.RightOut < 0.62 and worst.LeftOut < 0.5 and worst.LeftFold > 45 and worst.RightTrunk > 0.66 and worst.LeftTrunk > 0.66 and worst.Head > 0.6,
+		string.format("fists out to the side %.2f and %.2f of the arm, left elbow folded by %.0f degrees at least, nearest to the trunk %.2f and %.2f, to the head %.2f of the stance", worst.RightOut, worst.LeftOut, worst.LeftFold, worst.RightTrunk, worst.LeftTrunk, worst.Head)
+end
 local BONES = { "LowerTorso", "Head", "LeftHand", "RightFoot", "TorsoVolume2", "RightFist3", "LeftLegVolume1", "Hat", "SashTail3" }
 local function apartFromDesign(rig): number -- how far the bones are from where the pose and the exact size want them
 	local worst = 0
@@ -141,6 +206,7 @@ do
 	local rig = build(PLAIN)
 	local fps = 240
 	local before, worst, who, when, apart, low, floating = nil, 0, "", 0, 0, 9, 0
+	local touches, grazed, stays, charge, top, guard = {}, 0, 0, { 9, 0 }, 0, armsWatch()
 	local faded, coat, loose = 0, {}, 0
 	mock.scaled = 0
 	for i = fps, 9 * fps do
@@ -158,14 +224,33 @@ do
 		end
 		loose = math.max(loose, apartFromDesign(rig))
 		apart = math.max(apart, legs(rig))
-		local foot = math.min(now.LeftFoot.Y, now.RightFoot.Y)
-		low = math.min(low, foot)
-		if rig.pose.Air.Y == 0 then floating = math.max(floating, foot) end
+		low = math.min(low, now.LeftFoot.Y, now.RightFoot.Y)
+		local height = sole(rig)
+		if t < 5 then
+			floating = math.max(floating, height)
+		elseif t > 5.1 then
+			armsSee(guard, rig)
+			top = math.max(top, height)
+			if height < 0.1 then
+				if grazed == 0 then table.insert(touches, t) end
+				grazed += 1 / fps
+				stays = math.max(stays, grazed)
+			else
+				grazed = 0
+			end
+			if t > 7.6 and t < 7.98 then charge = { math.min(charge[1], height), math.max(charge[2], height) } end
+		end
 	end
 	check("no jump in the 9 seconds", worst * fps < 90, string.format("fastest point %.0f studs/s, %s at %.2f s", worst * fps, who, when))
 	check("the bones grow every frame, also between two calls of ScaleTo", loose < 2e-3, string.format("%.4f studs away", loose))
 	check("legs never stretched", apart < 0.02, string.format("%.3f", apart))
-	check("a foot is always on the ground outside the bounces", low > -0.001 and floating < 0.3, string.format("lowest %.3f, highest %.3f", low, floating))
+	check("a foot is always on the ground until 5 s", low > -0.001 and floating < 0.05, string.format("lowest %.3f, highest %.3f", low, floating))
+	local onTime = #touches == #Timeline.LANDINGS
+	for i, landing in Timeline.LANDINGS do onTime = onTime and math.abs(touches[i] - landing) < 0.02 end
+	check("then he hangs in the air and only touches the ground at the landings", onTime and stays <= 0.07 and top < 1.5, string.format("%d touches of %.3f s at most, never higher than %.2f studs", #touches, stays, top))
+	check("the charge is low over the ground, not on it", charge[1] > 0.15 and charge[2] < 0.75, string.format("%.2f to %.2f studs", charge[1], charge[2]))
+	local fine, detail = armsGood(guard)
+	check("arms of the stance from 5 s on", fine, detail)
 	check("few calls of ScaleTo", mock.scaled <= 24, mock.scaled .. " in 8 s")
 	check("the coating comes in few steps", faded <= 3 * Config.Look.CoatSteps, faded .. " changes of transparency")
 	check("final size, coating and landings", rig.applied == 1 and rig.coat.arms == 1 and rig.coat.marks == 1 and rig.landed == 3 and rig.model:FindFirstChild("Arm_R_Transformed").Transparency == 0)
@@ -186,8 +271,9 @@ do
 	local rig = build(PLAIN)
 	local fps = 60
 	local t, over, before, was = 6 + 0.3 / fps, false, nil, nil
-	local shown, open, held, roughest, who, when, hat, handover = 0, 0, 0, 0, "", 0, 0, 0
-	while t < 9.5 do
+	local shown, open, held, roughest, who, when, hat, handover, hatAt = 0, 0, 0, 0, "", 0, 0, 0, 0
+	local home, touched = Timeline.LANDINGS[#Timeline.LANDINGS] + Config.Animation.IdlePeriod, 0
+	while t < home + 0.3 do
 		if t < 9 then
 			rig:Transformation(t, 1 / fps)
 		else
@@ -195,13 +281,16 @@ do
 			rig:Transformed(1 / fps, still())
 		end
 		local now = places(rig)
-		now.Hat = rig.skin.Hat * rig.rest.Hat
+		now.Hat = rig.skin.Hat * rig.rest.Hat - rig.skin.UpperTorso * rig.rest.Hat -- its own movement on the back
+		now.RightShoulder = rig:Point("RightShoulder").Position
 		if t > 7.45 and t < 7.96 then -- fists well under the chin, and apart
 			shown += 1
 			if now.Head.Y - math.max(now.LeftFist.Y, now.RightFist.Y) > 1.3 and now.RightFist.X > 2.2 and now.LeftFist.X < -2.2 then open += 1 end
-		elseif t > 8.1 and t < 8.46 and now.RightFist.X - now.LeftFist.X > 8 and rig.pose.Head.X < -40 and rig.pose.Chest.X < -18 then
-			held += 1 / fps
+		elseif t > 8.1 and t < 8.5 then -- fists up on both sides of the head, wide apart, elbows folded, head thrown back
+			local arm = arms(rig)
+			if now.RightFist.X - now.LeftFist.X > 6 and math.min(now.LeftFist.Y, now.RightFist.Y) > now.RightShoulder.Y and math.min(arm.LeftFold, arm.RightFold) > 60 and rig.pose.Head.X < -36 and rig.pose.Chest.X < -14 then held += 1 / fps end
 		end
+		if rig.landed == 4 and touched == 0 then touched = t end
 		local speed = {}
 		if before then
 			for name, place in now do
@@ -209,7 +298,7 @@ do
 				if was and was[name] then
 					local step = (speed[name] - was[name]).Magnitude
 					if step > roughest then roughest, who, when = step, name, t end
-					if name == "Hat" then hat = math.max(hat, step) end
+					if name == "Hat" and step > hat then hat, hatAt = step, t end
 					if math.abs(t - 9) < 2.5 / fps then handover = math.max(handover, step) end
 				end
 			end
@@ -220,8 +309,8 @@ do
 	end
 	check("the face stays clear during the charge", shown > 30 and open == shown, string.format("%d of %d", open, shown))
 	check("the roar is held", held > 0.3, string.format("%.2f s", held))
-	check("no part changes speed at once, not even at the release", roughest < 36 and hat < 20, string.format("%.0f studs/s in a frame, %s at %.2f s; hat %.0f", roughest, who, when, hat))
-	check("the 9 seconds end inside the bounce that goes on", handover < 9 and rig.landed == 4, string.format("%.1f studs/s in a frame, %d landings", handover, rig.landed))
+	check("no part changes speed at once, not even at the release", roughest < 36 and hat < 20, string.format("%.0f studs/s in a frame, %s at %.2f s; hat %.0f at %.2f s", roughest, who, when, hat, hatAt))
+	check("the 9 seconds end inside the bounce that goes on", handover < 6 and rig.landed == 4 and math.abs(touched - home) < 1.5 / fps, string.format("%.1f studs/s in a frame, next landing at %.2f s", handover, touched))
 	rig:Destroy()
 end
 
@@ -257,35 +346,69 @@ do
 		before.root = root.CFrame.Position
 	end
 	before.root = root.CFrame.Position
-	local period = Config.Animation.IdlePeriod
-	local tops, frames, high, beat = {}, 0, 0, math.floor(rig.phase)
+	local period, hover = Config.Animation.IdlePeriod, Config.Animation.HoverHeight
+	local heights, tops, beat, guard = {}, {}, math.floor(rig.phase), armsWatch()
 	play(period * 4, go(0, 0), function()
 		watch()
-		frames += 1
+		armsSee(guard, rig)
+		table.insert(heights, sole(rig))
 		local bounce = math.floor(rig.phase) - beat
-		local weight = rig.pose.Air.Y + rig.pose.Root.Y
-		tops[bounce] = math.max(tops[bounce] or 0, weight)
-		if weight > 3.55 then high += 1 end
+		tops[bounce] = math.max(tops[bounce] or 0, heights[#heights])
 	end)
-	check("idle bounces", rig.landed - landed == 4 and worst * fps < 25, string.format("%d landings, fastest %.0f studs/s", rig.landed - landed, worst * fps))
-	check("idle: never floats, no bounce like the one before", high / frames < 0.35 and math.abs(tops[1] - tops[2]) > 0.005 and math.abs(tops[2] - tops[3]) > 0.005, string.format("near the top %.2f s of %.2f", high / frames * period, period))
+	local window = math.floor(period * fps + 0.5)
+	local most, least, floats = 0, 9, 9 -- seconds near the ground, in any period; the same, the least; seconds of calm
+	for from = 1, #heights - window + 1 do
+		local down, calm = 0, 0
+		for i = from, from + window - 1 do
+			down += if heights[i] < 0.1 then 1 / fps else 0
+			calm += if math.abs(heights[i] - hover) < 0.2 then 1 / fps else 0
+		end
+		most, least, floats = math.max(most, down), math.min(least, down), math.min(floats, calm)
+	end
+	check("idle: one touch each period, and quick", rig.landed - landed == 4 and worst * fps < 36, string.format("%d landings, fastest %.0f studs/s, %s", rig.landed - landed, worst * fps, who))
+	check("idle: never stands on the ground, always comes down to it", most <= 0.07 and least > 0.02, string.format("soles under 0.1 stud for %.3f to %.3f s of any %.2f s", least, most, period))
+	check("idle: hangs still the rest of the time", floats > 0.9, string.format("%.2f s within 0.2 stud of %.2f", floats, hover))
+	check("idle: low, and no bounce like the one before", math.max(table.unpack(tops, 1, 3)) < hover * 1.15 and math.abs(tops[1] - tops[2]) > 0.005 and math.abs(tops[2] - tops[3]) > 0.005, string.format("tops %.2f, %.2f, %.2f", tops[1], tops[2], tops[3]))
+	local fine, detail = armsGood(guard)
+	check("idle: arms of the stance", fine, detail)
 
-	for _, case in { { "walk", 0, -7 }, { "walk backwards", 0, 7 }, { "run", 0, -16 }, { "run sideways", 16, 0 }, { "sprint", 0, -26 } } do
+	for _, case in { { "slow", 0, -3 }, { "walk", 0, -7 }, { "walk backwards", 0, 7 }, { "run", 0, -16 }, { "run backwards", 0, 16 }, { "run sideways", 16, 0 }, { "run to the left", -16, 0 }, { "sprint", 0, -26 } } do
 		play(1, go(case[2], case[3]))
-		local slide, held, low, last = 0, 0, 9, nil
-		play(2, go(case[2], case[3]), function()
+		local slide, held, longest, low, top, last, count, total = 0, 0, 0, 9, 0, nil, rig.landed, 0
+		local feet = { LeftFoot = 0, RightFoot = 0 }
+		local watchArms = armsWatch()
+		local fastest = 0
+		play(3, go(case[2], case[3]), function()
 			local now = places(rig)
+			total += 1 / fps
+			armsSee(watchArms, rig)
+			local height = sole(rig)
+			top = math.max(top, height)
+			held = if height < 0.1 then held + 1 / fps else 0
+			longest = math.max(longest, held)
 			for _, side in { "LeftFoot", "RightFoot" } do
 				low = math.min(low, now[side].Y)
-				local touch = now[side].Y < 0.05 and rig.pose[if side == "LeftFoot" then "LFoot" else "RFoot"].Y == 0 and rig.pose.Air.Y == 0
-				if last and touch and last[side].Y < 0.05 then
-					held += 1
+				local touch = rig.pose.Air.Y + rig.pose[if side == "LeftFoot" then "LFoot" else "RFoot"].Y < 0.005
+				if last and touch and last.touch[side] then
+					feet[side] += 1
 					slide = math.max(slide, Vector3.new(now[side].X - last[side].X, 0, now[side].Z - last[side].Z).Magnitude * fps)
 				end
+				now.touch = now.touch or {}
+				now.touch[side] = touch
 			end
+			if last then
+				for _, n in NAMES do fastest = math.max(fastest, ((now[n] - root.CFrame.Position) - (last[n] - last.root)).Magnitude * fps) end
+			end
+			now.root = root.CFrame.Position
 			last = now
 		end)
-		check(case[1] .. ": feet hold the ground", held > 100 and slide < 2 and low > -0.001, string.format("slide %.2f studs/s, lowest %.3f", slide, low))
+		count = rig.landed - count
+		local speed = math.sqrt(case[2] ^ 2 + case[3] ^ 2)
+		local pace = Poses.pace(speed, if speed >= Config.Animation.RunSpeed then 1 else 0)
+		check(case[1] .. ": bounds over the ground, each touch an instant", math.abs(count - total / pace) <= 1 and longest <= 0.075 and low > -0.001 and top < 1.35 * hover, string.format("%d touches in %.0f s, %.3f s at most, never higher than %.2f", count, total, longest, top))
+		check(case[1] .. ": both feet take their turn and hold the ground", feet.LeftFoot > 5 and feet.RightFoot > 5 and slide < 2, string.format("slide %.2f studs/s", slide))
+		local good, text = armsGood(watchArms)
+		check(case[1] .. ": arms folded, no fist in the trunk", good and fastest < 45, text .. string.format(", fastest point %.0f studs/s", fastest))
 	end
 	worst = 0
 	before = places(rig); before.root = root.CFrame.Position
@@ -306,6 +429,46 @@ do
 	end)
 	check("jump and landing", rig.landed > seen and deepest > -0.001 and worst * fps < 110, string.format("fastest %.0f studs/s, %s, lowest foot %.3f", worst * fps, who, deepest))
 
+	-- the hook of the basic attack: laid over what the body does, and taken off again
+	local function away(): number -- largest difference between what is drawn and what he would do without a hit
+		local gap = 0
+		for name in rig.pose do gap = math.max(gap, (rig.pose[name] - rig.calm[name]).Magnitude) end
+		return gap
+	end
+	local starts, startName, reach, ends, under = 0, "", 99, 0, 9
+	for _, speed in { 0, -16 } do
+		play(1, go(0, speed))
+		for index, hit in Config.Strike.Hits do
+			for _, cut in { 1, 0.35 } do -- a whole hit, then one that the next hit replaces
+				before = places(rig); before.root = root.CFrame.Position
+				worst = 0
+				rig:Strike(index, 0)
+				play(1.5 / fps, go(0, speed), watch) -- the frame of the change
+				if worst > starts then starts, startName = worst, "hit " .. index .. " " .. who end
+				local most = 0
+				play(hit.Length * cut, go(0, speed), function()
+					most = math.max(most, away())
+					local now = places(rig)
+					under = math.min(under, now.LeftFoot.Y, now.RightFoot.Y, now.LeftFist.Y - 1, now.RightFist.Y - 1)
+				end)
+				if cut == 1 then
+					reach = math.min(reach, most)
+					play(Config.Strike.Settle + 0.1, go(0, speed))
+					ends = math.max(ends, away(), rig.strike)
+				end
+			end
+		end
+		play(1, go(0, speed))
+	end
+	check("a hit starts without a jump, also when it replaces another", starts * fps < 45, string.format("%.0f studs/s in its first frame, %s", starts * fps, startName))
+	check("a hit changes the pose, then ends by itself", reach > 10 and ends < 1e-4, string.format("changed by %.0f, %.4f left", reach, ends))
+	check("no fist and no foot in the ground during the hits", under > -0.001, string.format("%.2f", under))
+	rig:Strike(0, 0); rig:Strike(99, 0)
+	check("an unknown hit is ignored", rig.strike == 0)
+	rig:Strike(1, 60)
+	play(0.2, go(0, 0))
+	check("a hit that is already over leaves nothing", rig.strike == 0 and away() < 1e-4)
+
 	local camera = mock.workspace.CurrentCamera
 	camera.CFrame = CFrame.new(0, 0, 4000)
 	local solved = 0
@@ -318,6 +481,9 @@ do
 	local clock0 = os.clock()
 	for _ = 1, 300 do rig:Transformed(1 / 60, { speed = 16, forward = 16, right = 0, vertical = 0, grounded = true }) end
 	print(string.format("      %.3f ms per frame and per body in lune (mocked CFrame, slower than the engine)", (os.clock() - clock0) / 300 * 1000))
+	rig:Transformation(6, 1 / 60)
+	rig:Strike(1, 0)
+	check("no hit during the 9 seconds", rig.strike == 0)
 	rig:Destroy()
 end
 

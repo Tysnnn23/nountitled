@@ -13,6 +13,7 @@ local Workspace = game:GetService("Workspace")
 local Config = require(script.Parent.Config)
 local Timeline = require(script.Parent.Timeline)
 local Poses = require(script.Parent.Poses)
+local Strikes = require(script.Parent.Strikes)
 
 local Rig = {}
 Rig.__index = Rig
@@ -46,6 +47,7 @@ local HEEL, BALL, TOES = v(0, -0.26, 0.22), v(0, -0.26, -0.45), v(0, -0.27, -0.7
 local MOUTH = v(0.1, 5.7, -1.86)
 local FOREARM = 0.72 -- thickness of the forearm at its final size
 local FIST_LENGTH = 0.95 -- wrist to the middle of the fist
+local LIFT: { [string]: number } = { Right = 0.0148, Left = 0.9313 } -- how much each shoulder was modelled raised, 0 to 1
 
 -- ------------------------------------------------------------------ small maths
 local function frame(a: Vector3): CFrame -- (lean forward, turn left, tilt right) in degrees
@@ -80,7 +82,8 @@ type Spring = { place: Vector3?, last: Vector3, velocity: Vector3, offset: Vecto
 local function spring(): Spring
 	return { place = nil, last = Vector3.zero, velocity = Vector3.zero, offset = Vector3.zero }
 end
-local function follow(s: Spring, anchor: Vector3, frequency: number, damping: number, dt: number): Vector3
+local FASTEST = 32 -- studs per second: a faster body (a long fall) takes its loose parts along, so that they do not whip when it stops
+local function follow(s: Spring, anchor: Vector3, frequency: number, damping: number, dt: number, most: number): Vector3 -- most: it is never further away
 	local place = s.place
 	if not place or (anchor - s.last).Magnitude > 12 then -- first frame, teleport
 		s.place, s.last, s.velocity, s.offset = anchor, anchor, Vector3.zero, Vector3.zero
@@ -88,10 +91,19 @@ local function follow(s: Spring, anchor: Vector3, frequency: number, damping: nu
 	end
 	if dt > 0 then
 		local d, k = 2 * damping * frequency * dt, frequency * frequency * dt
-		s.velocity = (s.velocity - s.offset * k + (anchor - s.last) * (d / dt) + (anchor - s.last) * k) / (1 + d + k * dt) -- implicit: stable at any frame rate
-		s.place = place + s.velocity * dt
-		s.last = anchor
-		s.offset = s.place :: Vector3 - anchor
+		local moved = anchor - s.last
+		if moved.Magnitude > FASTEST * dt then
+			local taken = moved * (1 - FASTEST * dt / moved.Magnitude)
+			place += taken
+			moved -= taken
+		end
+		s.velocity = (s.velocity - s.offset * k + moved * (d / dt) + moved * k) / (1 + d + k * dt) -- implicit: stable at any frame rate
+		local offset = place + s.velocity * dt - anchor
+		if offset.Magnitude > most then
+			offset = offset.Unit * most
+			s.velocity = moved / dt
+		end
+		s.place, s.last, s.offset = anchor + offset, anchor, offset
 	end
 	return s.offset
 end
@@ -244,21 +256,26 @@ export type Rig = typeof(setmetatable(
 		dirs: { [string]: Vector3 },
 		springs: { [string]: Spring },
 		grown: { torso: number, rightArm: number, leftArm: number, rightFist: number, leftFist: number, legs: number },
-		pose: Poses.Pose,
+		pose: Poses.Pose, -- what the body shows
+		calm: Poses.Pose, -- the same without the running hit
 		other: Poses.Pose,
 		gap: Poses.Pose,
 		gapAge: number,
+		strike: number, -- hit that is running, 1 to 4; 0: none
+		strikeAge: number,
+		strikeGap: Poses.Pose, -- what the body did before the hit, melting away
+		strikeGapAge: number,
+		strikeGapFrom: number,
 		mode: string,
 		beat: number,
-		phase: number,
-		stride: number,
+		phase: number, -- of the bounce: a whole number at each touch of the ground
 		speed: number,
-		share: number,
+		share: number, -- of the movement in the pose, 0 = he stays where he is
+		run: number, -- of the long bounds in the movement
 		way: Vector3,
 		airTime: number,
 		falling: number,
-		landAge: number,
-		landForce: number,
+		force: number, -- of the last landing, 0 to 1
 		wait: number,
 		shown: number,
 		present: boolean,
@@ -379,20 +396,25 @@ function Rig.new(template: Model, character: Model): Rig?
 		springs = springs,
 		grown = { torso = 1, rightArm = 1, leftArm = 1, rightFist = 1, leftFist = 1, legs = 1 },
 		pose = Poses.new(),
+		calm = Poses.new(),
 		other = Poses.new(),
 		gap = Poses.new(),
 		gapAge = math.huge,
+		strike = 0,
+		strikeAge = 0,
+		strikeGap = Poses.new(),
+		strikeGapAge = math.huge,
+		strikeGapFrom = 0,
 		mode = "",
 		beat = 0,
-		phase = 0,
-		stride = 0,
+		phase = 0.4, -- who is already transformed when we meet him hangs in the air
 		speed = 0,
 		share = 0,
+		run = 0,
 		way = v(0, 0, -1),
 		airTime = 0,
 		falling = 0,
-		landAge = math.huge,
-		landForce = 0,
+		force = 0,
 		wait = 0,
 		shown = 1,
 		present = false,
@@ -524,11 +546,11 @@ function Rig._arm(self: Rig, side: string, chest: CFrame, turn: CFrame, lag: Vec
 	local twist: Vector3 = if right then pose.RTwist else pose.LTwist
 	upper = (upper.Unit + lag * 0.5).Unit
 	fore = (fore.Unit + lag).Unit
-	-- the shoulder goes up with the arm; the left one was modelled raised, so it mostly comes down
-	local local_ = turn:VectorToObjectSpace(upper)
-	local lift = smooth(-0.55, 0.75, local_.Y)
+	-- the shoulder goes up with the arm, and stays where it was modelled when the arm is as it was modelled
+	local lift = smooth(-0.55, 0.75, turn:VectorToObjectSpace(upper).Y)
 	local joint = swollen(self.rings.TorsoVolume, rest[side .. "UpperArm"], self.grown.torso * pose.Torso.X, self.grown.torso * pose.Torso.Z)
-	local natural = if right then v(0.1 * lift, 0.15 + 0.95 * lift, 0) else v(0.25 * (1 - lift), -1 * (1 - lift), -0.1 * (1 - lift))
+	lift -= LIFT[side]
+	local natural = if right then v(0.1, 0.95, 0) * lift else v(-0.25, 1, 0.1) * lift
 	local shoulder = chest * joint + turn * natural + (if right then pose.RShoulder else pose.LShoulder)
 
 	local bite = pose.Bite.X
@@ -614,13 +636,14 @@ function Rig._solve(self: Rig, dt: number)
 	local rest, skin, pose, points, springs = self.rest, self.skin, self.pose, self.points, self.springs
 	local ground, size = self.ground, self.size
 	local function lag(name: string, place: Vector3, frequency: number, damping: number, most: number): Vector3 -- in design space
-		return limited(ground:VectorToObjectSpace(follow(springs[name], ground * (place * size), frequency, damping, dt)) / size, most)
+		return limited(ground:VectorToObjectSpace(follow(springs[name], ground * (place * size), frequency, damping, dt, 2 * most)) / size, most)
 	end
 	local up = pose.Air
-	local low = pose.Root.Y -- seat and knees never go through the ground, however hard the landing
-	if low < 2.66 then
-		low = 2.26 + 0.4 * math.exp((low - 2.66) / 0.4)
+	local low = pose.Root.Y + up.Y -- seat and knees never go through the ground, however hard the landing
+	if low < 2.25 then
+		low = 1.95 + 0.3 * math.exp((low - 2.25) / 0.3)
 	end
+	low -= up.Y
 	local hipsTurn = frame(pose.Hips) * REST_HIPS:Inverse()
 	local hips = about(v(pose.Root.X, low, pose.Root.Z) + up, hipsTurn, rest.LowerTorso)
 	local turn = frame(pose.Chest) * REST_CHEST:Inverse()
@@ -647,10 +670,10 @@ function Rig._solve(self: Rig, dt: number)
 		local swingBy = lag("Hat", points.Head, 12, 0.3, 0.55)
 		local open = (pose.Chest.X - pose.Head.X) / 45 -- above 0: head bent backwards compared with the chest
 		local place = v(clamp(open, 0, 1.15), max(smooth(20, 44, pose.Chest.X), 0.34 * (1 - smooth(-0.6, 0.2, pose.LArm.Unit.Y))), 0)
-		place += follow(springs.Lying, place, 11, 0.85, dt) -- the string lets it slip, never jump
+		place += follow(springs.Lying, place, 11, 0.85, dt, 9) -- the string lets it slip, never jump
 		local away, lying = place.X, place.Y
-		local hang = CFrame.Angles(rad(-24 + 16 * away + 40 * lying) + swingBy.Z * 0.15 + swingBy.Y * 0.2, 0, -swingBy.X * 0.35)
-		local string_ = swollen(ring, v(0.08, 5.75, -0.35), width, depth)
+		local hang = CFrame.Angles(rad(16 * lying - 8 * away) + swingBy.Z * 0.15 + swingBy.Y * 0.2, 0, -swingBy.X * 0.35)
+		local string_ = swollen(ring, v(0.2, 5.75, -0.35), width, depth)
 		skin.Hat = about(chest * string_, turn * REST_CHEST * hang * REST_CHEST:Inverse(), v(0.2, 5.75, -0.35))
 			+ turn * (REST_CHEST.ZVector * (0.2 * away - 0.4 * lying) - REST_CHEST.YVector * (1.5 * lying))
 	end
@@ -661,14 +684,14 @@ function Rig._solve(self: Rig, dt: number)
 		skin.JacketBack = about(chest * pivot, turn * REST_CHEST * CFrame.Angles(out, 0, flap.X * 0.25) * REST_CHEST:Inverse(), rest.JacketBack)
 	end
 
-	local heavy = lag("Arms", middle, 10.5, 0.34, 0.42)
+	local heavy = lag("Arms", middle, 10.5, 0.34, 0.42) * 0.4 -- a fist this heavy barely dips at each touch
 	self:_arm("Right", chest, turn, heavy * 0.75)
 	self:_arm("Left", chest, turn, heavy * 0.6)
 	local shorts = lag("Shorts", hips * rest.LowerTorso, 13, 0.24, 0.3)
 	self:_leg("Right", hips, up, shorts)
 	self:_leg("Left", hips, up, shorts)
 
-	-- sash: three links that hang, and fly up when the body drops
+	-- sash: three links that float at his side as they were modelled, sag a little, and fly up when the body drops
 	local places = { rest.SashTail1, rest.SashTail2, rest.SashTail3 }
 	if #places == 3 then
 		local joint = hips * places[1]
@@ -677,8 +700,7 @@ function Rig._solve(self: Rig, dt: number)
 			local place = places[i]
 			local drift = lag("Tail" .. i, joint, 10 - 1.8 * i, 0.22, 1.5)
 			local rests = (if i < 3 then places[i + 1] - place else place - places[2]).Unit
-			local hang = v(-0.62 + 0.14 * i, -0.72, 0.28)
-			local way = (hipsTurn * hang + drift * (0.55 + 0.2 * i)).Unit
+			local way = (hipsTurn * (rests + v(0, -0.3, 0.08)) + drift * (0.55 + 0.2 * i)).Unit
 			before = swing(before * rests, way) * before
 			local name = "SashTail" .. i
 			skin[name] = about(joint, before, place)
@@ -743,8 +765,9 @@ function Rig.Transformation(self: Rig, t: number, dt: number)
 	end
 	t = clamp(t, 0, Timeline.DURATION)
 	self.mode = "Transformation"
+	self.strike, self.strikeGapAge = 0, math.huge
 	if t < Timeline.DURATION then
-		self.phase = (t - Timeline.DURATION) / Config.Animation.IdlePeriod -- below 0: the bounce lands at the end of the 9 seconds
+		self.phase, self.force = Poses.phase(t), 0
 	end
 	self:_ground()
 	self:_show(t >= Timeline.SWAP)
@@ -769,8 +792,46 @@ function Rig._switch(self: Rig, mode: string)
 	end
 	-- nothing to leave when the body has just appeared, or when the 9 seconds end in the same bounce
 	self.gapAge = if self.mode == "" or (self.mode == "Transformation" and mode == "Ground") then math.huge else 0
+	Poses.copy(if self.mode == "Transformation" then self.pose else self.calm, self.gap)
 	self.mode = mode
-	Poses.copy(self.pose, self.gap)
+end
+
+-- Hit 1 to 4 of the basic attack, already `age` seconds old. It lies over whatever the body does and ends by itself; the hit before it,
+-- if it was still running, melts away.
+function Rig.Strike(self: Rig, index: number, age: number)
+	if self.dead or self.mode == "Transformation" or not Config.Strike.Hits[index] then
+		return
+	end
+	self.strike, self.strikeAge = index, age
+	self.strikeGapAge, self.strikeGapFrom = 0, 0
+	Poses.copy(self.pose, self.strikeGap)
+end
+
+local STRIKE_MELT = 0.08 -- seconds
+function Rig._strike(self: Rig, dt: number)
+	local pose, gap = self.pose, self.strikeGap
+	Poses.copy(self.calm, pose)
+	if self.strike > 0 and Strikes.apply(self.strike, max(self.strikeAge, 0), pose) then
+		self.strike = 0
+	end
+	if self.strikeGapAge < STRIKE_MELT then
+		if self.strikeGapAge == 0 then
+			for _, name in Poses.Names do
+				gap[name] -= pose[name]
+			end
+			for _, name in { "Hips", "Chest", "Head" } do -- the shortest way round, after a hit that turns him around
+				gap[name] -= v(0, 360 * math.round(gap[name].Y / 360), 0)
+			end
+		end
+		self.strikeGapAge += dt
+		if self.strikeGapFrom == 0 and self.strikeAge < STRIKE_MELT then -- a hit that starts now begins from the pose it finds, without a frame of falling back
+			self.strikeGapFrom = self.strikeGapAge
+		end
+		local left = (1 - smooth(0, STRIKE_MELT, self.strikeGapAge)) / max(1 - smooth(0, STRIKE_MELT, self.strikeGapFrom), 0.1)
+		for _, name in Poses.Names do
+			pose[name] += gap[name] * left
+		end
+	end
 end
 
 function Rig.Transformed(self: Rig, dt: number, motion: Motion)
@@ -779,9 +840,11 @@ function Rig.Transformed(self: Rig, dt: number, motion: Motion)
 	end
 	self:_ground()
 	self:_show(true)
+	self.strikeAge += dt
 	local time = self:_far(dt)
 	if time then
 		self:_move(time, motion)
+		self:_strike(time)
 		self:_look(Timeline.DURATION)
 		self:_finish(time)
 	end
@@ -790,7 +853,7 @@ end
 
 function Rig._move(self: Rig, dt: number, motion: Motion)
 	local tuning = Config.Animation
-	local pose, other = self.pose, self.other
+	local pose, other = self.calm, self.other
 	local flat = v(motion.right, 0, -motion.forward)
 	local fast = flat.Magnitude
 	self.speed += (fast - self.speed) * (1 - math.exp(-dt * 11))
@@ -803,53 +866,43 @@ function Rig._move(self: Rig, dt: number, motion: Motion)
 	end
 
 	-- in the air only after a few hundredths of a second, so that stairs do not count
+	local touched = false
 	if motion.grounded then
-		if self.airTime > 0.1 then
-			self.landed += 1
-			self.landAge = 0
-			self.landForce = clamp(self.falling / 70, 0.35, 1)
+		touched = self.airTime > 0.1
+		if touched then
+			self.force = clamp((self.falling - 30) / 70, 0, 1)
 		end
 		self.airTime, self.falling = 0, 0
 	else
 		self.airTime += dt
 		self.falling = max(self.falling, -motion.vertical)
 	end
-	self.landAge += dt
 
 	if self.airTime > 0.08 or (not motion.grounded and motion.vertical > 15) then
 		self:_switch("Air")
 		Poses.air(motion.vertical, self.airTime, flat, pose)
 	else
 		self:_switch("Ground")
-		if self.landAge < Poses.LANDING then -- the squash of the fall comes first, the bounce starts again from its push
-			Poses.rest(pose)
-			self.phase = Poses.RESTART
-		elseif walking < 1 then
-			local before = math.floor(self.phase)
-			self.phase += dt / tuning.IdlePeriod
-			Poses.idle(self.phase, pose)
-			if walking < 0.5 and math.floor(self.phase) > before then
-				self.landed += 1
-			end
+		-- one bounce for the stance and for every movement: it only comes back sooner when he travels
+		self.run += clamp(clamp((speed - tuning.WalkSpeed) / (tuning.RunSpeed - tuning.WalkSpeed), 0, 1) - self.run, -most, most)
+		local run = smooth(0, 1, self.run)
+		local pace = tuning.IdlePeriod + (Poses.pace(speed, run) - tuning.IdlePeriod) * walking
+		local before = math.floor(self.phase)
+		self.phase = if touched then before + 1 else self.phase + dt / pace -- a landing is a touch like the others
+		if math.floor(self.phase) > before then
+			self.landed += 1
+			self.force = if touched then self.force else 0
+		end
+		if walking < 1 then
+			Poses.idle(self.phase, pose, self.force)
 		end
 		if walking > 0 then
-			local run = smooth(tuning.WalkSpeed, tuning.RunSpeed, speed)
-			local length = tuning.WalkStride + (tuning.RunStride - tuning.WalkStride) * run
-			local steps = math.floor(self.stride * 2)
-			self.stride += dt * speed / length
-			if walking >= 0.5 and math.floor(self.stride * 2) > steps then
-				self.landed += 1
-				if walking == 1 then
-					self.phase = math.floor(self.phase) + 1 -- a player who stops now lands from this step
-				end
-			end
 			local moving = if walking < 1 then other else pose
-			Poses.move(self.stride, self.way, run, length, moving)
+			Poses.move(self.phase, self.way, run, pace, speed, moving, self.force)
 			if walking < 1 then
 				Poses.mix(pose, other, walking, pose)
 			end
 		end
-		Poses.landing(pose, self.landAge, self.landForce, 1 - walking)
 	end
 
 	-- what remains of the movement before

@@ -1,5 +1,6 @@
 --!strict
--- Starts the server side of the transformation: remotes, players coming and going, and the clock of each service.
+-- Starts the server side of the transformation and of its attacks: remotes, players coming and going, and the clock of
+-- each service.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -10,6 +11,7 @@ local Config = require(folder.Config)
 local CombatState = require(script.Parent.CombatState)
 local Commands = require(script.Parent.Commands)
 local GaugeService = require(script.Parent.GaugeService)
+local StrikeService = require(script.Parent.StrikeService)
 local TransformationService = require(script.Parent.TransformationService)
 
 -- The remotes are part of the place; they are only created here if someone removed them.
@@ -32,6 +34,7 @@ local function remote(name: string): RemoteEvent
 end
 
 local request, notice = remote(Config.Remotes.Request), remote(Config.Remotes.Notice)
+local impact = remote(Config.Remotes.Impact)
 local links: { [Player]: { RBXScriptConnection } } = {}
 
 local function notify(player: Player, text: string)
@@ -41,9 +44,15 @@ local function notify(player: Player, text: string)
 end
 TransformationService.notify = notify
 Commands.notify = notify
+StrikeService.tell = function(to: Player, attackerId: number, index: number, at: Vector3, target: Model)
+	if links[to] then
+		impact:FireClient(to, attackerId, index, at, target)
+	end
+end
 
 local function onCharacterRemoving(player: Player, character: Model)
 	TransformationService.cancel(player)
+	StrikeService.forget(player)
 	CombatState.forget(character)
 end
 
@@ -70,6 +79,7 @@ local function onPlayerRemoving(player: Player)
 		connection:Disconnect()
 	end
 	TransformationService.forget(player)
+	StrikeService.forget(player)
 	if player.Character then
 		CombatState.forget(player.Character)
 	end
@@ -83,10 +93,17 @@ for _, player in Players:GetPlayers() do
 	onPlayerAdded(player)
 end
 
-request.OnServerEvent:Connect(TransformationService.onRequest)
+-- Each request has its own limit: a fast series of clicks does not use up the one of the transformation.
+request.OnServerEvent:Connect(function(player: Player, action: unknown)
+	if action == "Strike" then
+		StrikeService.onRequest(player)
+	else
+		TransformationService.onRequest(player, action)
+	end
+end)
 
 -- One connection each: an error in one service cannot stop the others, above all not the watchdog of the locks.
-for _, service in { TransformationService, CombatState, GaugeService } do
+for _, service in { TransformationService, CombatState, GaugeService, StrikeService } do
 	RunService.Heartbeat:Connect(function()
 		service.step(Workspace:GetServerTimeNow())
 	end)

@@ -368,7 +368,23 @@ end
 local INNER = { -- local tables of the modules, read at the end of each scenario: they must be empty
 	GaugeService = "gauges = gauges, lastHits = lastHits", CombatState = "locks = locks, ragdolls = ragdolls",
 	TransformationService = "sessions = sessions, lastRequest = lastRequest", Commands = "lastUse = lastUse, dummies = dummies",
+	StrikeService = "running = running, victims = victims, lastClick = lastClick",
 }
+
+-- The real defaults; any other property is an error.
+local function newOverlapParams()
+	local props = { MaxParts = 0, Tolerance = 0, RespectCanCollide = false, FilterType = Enum.RaycastFilterType.Exclude, FilterDescendantsInstances = {} }
+	return setmetatable({}, {
+		__index = function(_, key)
+			assert(props[key] ~= nil, `{key} is not a valid member of OverlapParams`)
+			return props[key]
+		end,
+		__newindex = function(_, key, value)
+			assert(props[key] ~= nil, `{key} is not a valid member of OverlapParams`)
+			props[key] = value
+		end,
+	})
+end
 
 function Mock.world(options)
 	options = options or {}
@@ -379,7 +395,7 @@ function Mock.world(options)
 	rawset(workspace, "Terrain", new("Terrain"))
 	world.workspace, world.players, world.replicated = workspace, players, replicated
 	local heartbeat = newSignal()
-	-- The world: terrain at y = 0, flat floors made of parts ({ from, to, y } along x), walls (planes x = wall.x), and a sea
+	-- The world: terrain at y = 0, flat floors made of parts ({ from, to, y } along x), walls (planes x = wall.x, up to wall.top), and a sea
 	-- whose surface is at world.water. A ray that starts under water does not find the surface.
 	local function cast(from, step, params, halfWidth)
 		assert(from.X == from.X and step.X == step.X, "invalid input") -- Blockcast throws for it
@@ -404,8 +420,9 @@ function Mock.world(options)
 				end
 			end
 			for _, wall in world.walls do
-				if step.X ~= 0 then
-					try((wall.x - from.X) / step.X, wall, Enum.Material.Plastic)
+				local k = (wall.x - from.X) / step.X
+				if step.X ~= 0 and from.Y + step.Y * k <= (wall.top or math.huge) then
+					try(k, wall, Enum.Material.Plastic)
 				end
 			end
 		end
@@ -422,6 +439,30 @@ function Mock.world(options)
 	end)
 	rawset(workspace, "Blockcast", function(_, frame, size, step, params)
 		return cast(frame.Position, step, params, size.X / 2)
+	end)
+	-- Parts whose own box meets this box, seen along the axes of the latter; only what is under the listed instances.
+	rawset(workspace, "GetPartBoundsInBox", function(_, frame, size, params)
+		assert(frame.X == frame.X and size.Z == size.Z and size.Z < math.huge, "invalid input")
+		assert(params.FilterType == Enum.RaycastFilterType.Include and not params.RespectCanCollide)
+		local list = {}
+		for _, model in params.FilterDescendantsInstances do
+			for _, part in model:GetDescendants() do
+				if not part:IsA("BasePart") or not part:IsDescendantOf(workspace) then
+					continue
+				end
+				local own = frame:Inverse() * part.CFrame
+				local right, up, back, half = own.RightVector, own.UpVector, -own.LookVector, part.Size / 2
+				local isIn = true
+				for _, axis in { "X", "Y", "Z" } do
+					local reach = math.abs(right[axis]) * half.X + math.abs(up[axis]) * half.Y + math.abs(back[axis]) * half.Z
+					isIn = isIn and math.abs(own.Position[axis]) <= size[axis] / 2 + reach
+				end
+				if isIn then
+					table.insert(list, part)
+				end
+			end
+		end
+		return list
 	end)
 	rawset(players, "GetPlayers", function()
 		local list = {}
@@ -486,7 +527,7 @@ function Mock.world(options)
 	end
 	env = {
 		game = gameObject, workspace = workspace, Enum = Enum, Vector3 = Vector3, CFrame = CFrame, Color3 = roblox.Color3,
-		Instance = { new = new }, RaycastParams = { new = function() return {} end },
+		Instance = { new = new }, RaycastParams = { new = function() return {} end }, OverlapParams = { new = newOverlapParams },
 		warn = function(text) table.insert(world.warnings, text) end,
 		task = { delay = function(seconds, fn) table.insert(world.delayed, { at = world.now + seconds, fn = fn }) end },
 		require = function(node)

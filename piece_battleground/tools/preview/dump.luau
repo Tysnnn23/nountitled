@@ -1,6 +1,6 @@
 -- Plays the real Rig.luau and Poses.luau outside Roblox and writes the place of every bone for each frame.
 --   lune run tools/preview/dump.luau <scene> <out.json> [fps] [import]
--- scene:  transformation | avatar (0 to 1 s) | idle | walk | run | strafe | back | jump | all        import: plain | turned (what the importer could do to the model)
+-- scene:  transformation | avatar (0 to 1 s) | idle | walk | run | strafe | back | jump | strikes | strikes_run | stance (the model as it was built, then the pose Poses.Stance) | all        import: plain | turned (what the importer could do to the model)
 local fs = require("@lune/fs")
 local serde = require("@lune/serde")
 local process = require("@lune/process")
@@ -16,7 +16,8 @@ local skeleton = process.env.FIGHTER_SKELETON or "/tmp/claude-0/s/791550625914/s
 
 local load = mock.load(source)
 local Rig = load("Rig")
-local PERIOD = load("Config").Animation.IdlePeriod
+local Config = load("Config")
+local PERIOD = Config.Animation.IdlePeriod
 local imports = {
 	plain = {},
 	turned = {
@@ -87,7 +88,46 @@ local function jump(t: number)
 	end
 	return Vector3.zero, nil
 end
+-- the four hits of the basic attack, one after the other, from `before` seconds on
+local function combo(name: string, before: number, after: number, motion, skip: number?)
+	local starts, t0 = {}, before
+	for i, hit in Config.Strike.Hits do
+		starts[i] = t0
+		t0 += hit.Length
+	end
+	local started = 0
+	local first = #frames
+	play(name, t0 + after, function(t)
+		if starts[started + 1] and t >= starts[started + 1] - 1e-6 then
+			started += 1
+			rig:Strike(started, t - starts[started] - dt) -- the frame adds its own dt
+		end
+		return motion(t)
+	end, skip)
+	for i = first + 1, #frames do -- "strikes 2 +0.17": second hit, 0.17 s after its start
+		local t = (i - first) * dt
+		for k = #starts, 1, -1 do
+			if t >= starts[k] - 1e-6 and t < starts[k] + Config.Strike.Hits[k].Length then
+				frames[i].label = string.format("%s %d +%.2f", name, k, t - starts[k])
+				break
+			end
+		end
+	end
+end
 local scenes = {
+	stance = function()
+		local Poses = load("Poses")
+		rig:Transformation(9, 0)
+		Poses.copy(Poses.Stance, rig.pose)
+		rig:_solve(0)
+		local posed = table.clone(rig.skin)
+		for name in rig.skin do rig.skin[name] = CFrame.new() end
+		rig:_apply()
+		write("model as built")
+		rig.skin = posed
+		rig:_apply()
+		write("stance")
+	end,
 	avatar = function() avatar(1) end,
 	transformation = function() transformation(1, 9) end,
 	idle = function() play("idle", 2 * PERIOD, function() return Vector3.zero end, 2 * PERIOD) end,
@@ -96,6 +136,8 @@ local scenes = {
 	strafe = function() play("strafe", 1, function() return Vector3.new(14, 0, -2) end, 1) end,
 	back = function() play("back", 1, function() return Vector3.new(0, 0, 8) end, 1) end,
 	jump = function() play("jump", 1.6, jump, 1) end,
+	strikes = function() combo("strikes", 0.6, 1.2, function() return Vector3.zero end, 2 * PERIOD) end,
+	strikes_run = function() combo("strikes_run", 0.4, 0.8, function() return Vector3.new(0, 0, -16) end, 1) end,
 	all = function()
 		avatar(1)
 		transformation(1, 9)

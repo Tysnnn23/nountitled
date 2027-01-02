@@ -3,7 +3,7 @@
 local Motion = {}
 
 export type Motion = { speed: number, forward: number, right: number, vertical: number, grounded: boolean }
-export type Filter = { forward: number, right: number, vertical: number, air: number, out: Motion }
+export type Filter = { forward: number, right: number, vertical: number, air: number, limit: number, calm: number, out: Motion }
 
 local RUN_DELAY, FALL_DELAY = 0.09, 0.05 -- seconds to follow about two thirds of a change
 local STILL = 0.15 -- studs/s under which the character stands still
@@ -17,8 +17,16 @@ function Motion.new(): Filter
 		right = 0,
 		vertical = 0,
 		air = 0,
+		limit = 0, -- studs/s, while calm > 0
+		calm = 0,
 		out = { speed = 0, forward = 0, right = 0, vertical = 0, grounded = true },
 	}
+end
+
+-- For some seconds the body shows no more speed along the ground than now: the slide of a hit is not a run.
+function Motion.calm(filter: Filter, seconds: number)
+	filter.limit = math.sqrt(filter.forward ^ 2 + filter.right ^ 2)
+	filter.calm = seconds
 end
 
 -- velocity: studs/s in the character's own axes (right +X, up +Y, forward -Z). The returned table is reused.
@@ -30,6 +38,12 @@ function Motion.step(filter: Filter, velocity: Vector3, onGround: boolean, dt: n
 	end
 	if size > FASTEST then
 		velocity *= FASTEST / size
+	end
+	if filter.calm > 0 then
+		filter.calm -= dt
+		local flat = math.sqrt(velocity.X ^ 2 + velocity.Z ^ 2)
+		local share = if flat > filter.limit then filter.limit / flat else 1
+		velocity = Vector3.new(velocity.X * share, velocity.Y, velocity.Z * share)
 	end
 	local run, fall = 1 - math.exp(-dt / RUN_DELAY), 1 - math.exp(-dt / FALL_DELAY)
 	filter.forward += (-velocity.Z - filter.forward) * run

@@ -14,12 +14,16 @@ local Config = require(Shared.Config)
 local Timeline = require(Shared.Timeline)
 
 local CameraRig = require(script.Parent.CameraRig)
+local Input = require(script.Parent.Input)
 local Sounds = require(script.Parent.Sounds)
 local View = require(script.Parent.View)
 
 local Controller = {}
 
 local UNDO, STEP = "TransformationCameraUndo", "TransformationStep"
+local LAST = #Config.Strike.Hits
+local TOUCH = 0.5 -- the toes touch the ground for an instant: half of the strongest bump
+local SAME_BLOW = 0.1 -- seconds: one blow that lands on several enemies is heard once
 local names = Config.Attributes
 local player = Players.LocalPlayer
 local settings = UserSettings():GetService("UserGameSettings") :: UserGameSettings
@@ -29,6 +33,7 @@ local shown: { [Player]: Watched } = {}
 local camera = CameraRig.new(player)
 local stock: Sound? = nil
 local links: { RBXScriptConnection } = {}
+local heard: { [number]: number } = {} -- user id of the attacker -> when his last blow was heard
 
 local function quality(): number -- 1 low, 2 medium, 3 high; same rule as the island ambience
 	local forced = player:GetAttribute("VfxQ")
@@ -91,6 +96,40 @@ local function follow(who: Player, now: number)
 	end
 end
 
+-- The local player sees the hits that he asks for, before the server answers; the others are read from their character.
+local function followHit(view: View.View)
+	local index: any, start: any
+	if view.subject.isLocal then
+		index, start = Input.hit()
+	else
+		local character = view.subject.character
+		index, start = character:GetAttribute(names.StrikeIndex), character:GetAttribute(names.StrikeStart)
+	end
+	if typeof(index) == "number" and typeof(start) == "number" then
+		view:Hit(index, start)
+	end
+end
+
+-- The server says that a blow has really hurt somebody.
+local function onImpact(attackerId: unknown, index: unknown, at: unknown, target: unknown)
+	if typeof(attackerId) ~= "number" or typeof(index) ~= "number" or typeof(at) ~= "Vector3" then
+		return
+	end
+	for who, watched in shown do
+		if who.UserId == attackerId then
+			watched.view:Impact(at, index)
+		end
+	end
+	local now = os.clock()
+	if now - (heard[attackerId] or -math.huge) > SAME_BLOW then
+		heard[attackerId] = now
+		View.attempt("son", Sounds.impact, at, index)
+	end
+	if attackerId == player.UserId or (target ~= nil and target == player.Character) then
+		camera:Kick(if index == LAST then Config.Look.LastHitKick else Config.Look.HitKick)
+	end
+end
+
 local function followAll(now: number)
 	local present = {}
 	for _, who in Players:GetPlayers() do
@@ -104,7 +143,8 @@ local function followAll(now: number)
 	end
 end
 
--- Landings of the bounce during the 9 seconds: felt by its owner, and a little by the players close to him.
+-- Landings during the 9 seconds: felt by their owner, and a little by the players close to him. Once transformed he
+-- touches the ground for ever, and the camera stays still.
 local function feelLanding(watched: Watched, power: number)
 	local rig = watched.view.rig
 	local landed = if rig then rig.landed else nil
@@ -128,12 +168,13 @@ local function step(dt: number)
 		local wait = view:Due(dt, eye)
 		if wait then
 			due[who] = wait
+			followHit(view)
 			view:UpdateBody(t, wait, zoom)
 		end
 		if t < Timeline.DURATION and not view.revert then
 			local isLocal = view.subject.isLocal
 			local share = if isLocal then 1 else CameraRig.falloff((view.subject.root.Position - eye).Magnitude)
-			feelLanding(watched, if t < Timeline.SHOCK then share else 0) -- the last one dies out before the hand-back
+			feelLanding(watched, if t < Timeline.SHOCK then share * TOUCH else 0) -- the last one dies out before the hand-back
 			if not isLocal then
 				felt = math.max(felt, share * CameraRig.tremor(t))
 			end
@@ -187,6 +228,12 @@ function Controller.start()
 		camera:Show(true)
 	end))
 	RunService:BindToRenderStep(STEP, Enum.RenderPriority.Camera.Value + 1, step)
+	task.spawn(function()
+		local remote = Shared:WaitForChild("Remotes"):WaitForChild(Config.Remotes.Impact)
+		if remote:IsA("RemoteEvent") then
+			table.insert(links, remote.OnClientEvent:Connect(onImpact))
+		end
+	end)
 	task.spawn(preload)
 end
 
@@ -198,6 +245,7 @@ function Controller.stop()
 		link:Disconnect()
 	end
 	table.clear(links)
+	table.clear(heard)
 	for who in shown do
 		drop(who)
 	end

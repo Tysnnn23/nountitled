@@ -4,7 +4,7 @@ Roblox game with an island map (19,171 instances). It has **no** combat, gauge, 
 Facts about the place: avatars are **R15**, `StreamingEnabled = true`, legacy chat (so `!trans` uses `Player.Chatted`), `Lighting` Future/Realistic, Bloom threshold 1.6, sea level y = 8, town y = 44, invisible parts named `Collision` are what raycasts touch. Full user specification: `/tmp/claude-0/s/791550625914/scratchpad/game/spec.md` (this step = sections 1 to 4, 10, 11; attacks come later).
 
 ## Rules for everybody
-- Naming: never write the name of any existing anime, manga, franchise, character or transformation, in code, comments, UI, docs or file names. The character is an original creation, called "the fighter".
+- Naming: never write the name of any existing anime, manga, franchise, character or transformation, in code, comments, UI, docs or file names. The character is called "the fighter".
 - Luau `--!strict`, English comments (short, only where useful), **French text for what players read**. Style: like the existing scripts (tabs, early returns, small functions).
 - Every number that can be tuned goes in `Config.luau` (already written; add keys if needed, do not rename or remove). Curves over time: `Timeline.luau` (already written, pure; same rule).
 - Write only in your own files. If you need something from another area, use the interface below exactly.
@@ -65,3 +65,42 @@ CombatState.immobilize(character, token, maxTime) / release(character, token) ; 
 TransformationService.request(player) / cancel(player, reason) / state(player)
 ```
 Client-side reaction to `Immobilized`/`Ragdolled` of the local character (jump and tools blocked, humanoid state) belongs to the CLIENT agent (`Input.luau`), the truth to the server.
+
+
+# Round 2: arms, hovering idle, movement, basic attack, sound
+What the developer said after seeing the film: **"the arm is badly placed; the audio is badly chosen; no M1 animation and no movement animation; normally the player in idle never stays on the ground, and jumps less excessively; and there is a steel sound, also present in the 1-minute video".** These six points are the whole job of this round. The model itself is approved and is not touched.
+
+References (look at the pictures, then extract your own denser frames with ffmpeg):
+- V1, the 1-minute video (74.4 s, 30 fps): `/root/.claude/uploads/7e64568b-3aad-51db-a299-e3cb433ee81e/e24869f5-transformaseedreams.mp4`. Final stance from 64.5 s, seen whole 66.4 to 71.4 s, legs close up 71.4 to 74.4 s.
+- V2, gameplay (737 s, 60 fps): `/mnt/user-data/uploads/68d25f8e-2827-45d0-b093-be4e791bf8c9/seedreams reference.mp4`. The fighter seen from behind: 271-276 s (idle, then a fast flight along the ground, arms stretched back in a tunnel of wind), **283.6-287.5 s (idle, then the basic combo: wide alternating swings, off the ground all the time, moving forward)**, 290-345 s in places.
+- Sheets already made, in `/tmp/claude-0/s/791550625914/scratchpad/work/v2/`: `f67.png` (THE stance), `cyc.png` (one bob, every 2 frames), `legs.png`, `m1.png` (combo at 10 fps from 284.6 s), `dash.png`, `g_fly.png`, `g_kong.png`, `v1_all.png` (V1 at 2 fps), `idle_now.png` (what we had: WRONG, the right arm sticks out sideways like a tube).
+- The approved model from four sides, in its rest pose = the stance: `/home/user/nountitled/fighter/roblox/apercus/2_tous_les_cotes.png`.
+
+What was measured:
+- **Stance** = exactly the rest pose of the rig: right arm goes forward and a little down, giant fist in front of him at chest height beside the trunk; left elbow raised to the side, forearm folded up and back, fist beside the head. Knees wide open, toes pointing down.
+- **Idle** = he hangs in the air, toes about 1.1 studs above the ground, nearly still, for 0.9 s; drops in 0.12 s, the toes touch the ground for one instant (never longer than 0.07 s), springs back up in 0.38 s with a soft settle. Period 1.47 s. Never standing, never crouching on the ground, never a high jump.
+- **The steel sound** rings at each of these touches: V1 69.44, 70.81, 72.31, 73.81 s (click, then a ring near 1 kHz and 1.3 kHz); the same one in V2 at 283.82 and 284.57 s. A second steel sound, a fast ratchet near 3 kHz, plays while the black limbs tighten: V1 59.0-62.2 s, V2 288.6-291 s; a clang with a 3 kHz ring at V1 63.15 s.
+
+Landings are shared by the body, the sound and the effects: `Timeline.LANDINGS` during the 9 seconds, then every `Config.Animation.IdlePeriod`.
+
+## New interfaces
+```lua
+-- Strikes.luau (STRIKES agent): poses of the basic attack, pure, no state
+Strikes.apply(index: number, age: number, pose: Poses.Pose): boolean   -- changes the pose in place, age seconds after the start of the hit; comes from and goes back to whatever the pose was; true once it is over
+-- Rig.luau (BODY agent)
+rig:Strike(index: number, age: number)        -- starts hit 1 to 4 (Config.Strike.Hits), already `age` seconds old; replaces the one before without a jump; ends by itself
+-- Server (SERVER agent)
+StrikeService.request(player): boolean        -- the remote Request receives ("Strike"); writes the attributes StrikeIndex then StrikeStart on the character of the attacker; at `At` seconds: hitbox, DamageService, hold or ragdoll
+Remotes.Impact  server -> clients near: (attackerUserId: number, index: number, at: Vector3, target: Model)   -- one per enemy really hurt
+-- Client (CLIENT agent)
+Input.strike(): boolean                       -- click, hold, gamepad, touch button; the local player sees his own hit at once, the attributes of the server show it to the others
+-- Sounds.luau (AUDIO agent): one single file, Config.Sound.FileId, cut by Config.Sound.Clips with Sound.PlaybackRegion
+Sounds.stock() ; Sounds.play(root, t)         -- as before (the 9 seconds)
+Sounds.bounce(root: BasePart, power: number)  -- steel ring of a touch of the ground once transformed (during the 9 seconds it is already in the scene); 0 to 1
+Sounds.strike(root: BasePart, index: number)  -- swing
+Sounds.impact(at: Vector3, index: number)     -- blow that lands
+-- Fx (EFFECTS agent)
+fx:Strike(index: number, age: number)         -- white streaks that follow the fist, ends by itself; fx:Transformed(dt) keeps being called every frame
+fx:Impact(at: Vector3, index: number)         -- burst on the enemy
+```
+Files of this round: BODY = `Poses.luau, Rig.luau, Timeline.luau, tests/rig.spec.luau, tests/client_curves.luau, tools/preview/*`; STRIKES = `Strikes.luau, tests/strikes.luau`; SERVER = `ServerScriptService/Transformation/*`, `tests/server*.luau`; CLIENT = `Controller, View, Input, Hud, Motion, CameraRig, init.client`, `tests/client_{input,life,mock}.luau`; AUDIO = `Sounds.luau, tools/cut_audio.py, assets/audio/*, Config.Sound`; EFFECTS = `Fx.luau, FxKit/*, tests/fx*.luau`, `tools/preview_fx/*`. In `Config.luau` everybody edits only his own section, with small replacements (the file is shared: read it again just before).

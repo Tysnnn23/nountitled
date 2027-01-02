@@ -1,8 +1,9 @@
 --!strict
 -- Smoke, dark energy, wind, stones and shockwave around one transformed player. Every strength comes from Timeline, so the effects,
 -- the body and the server agree on each instant. Nothing here decides anything: a player without effects plays the same game.
--- Call order: Transformation from 0 to 9 (any start), then Transformed; Revert once; Destroy at any moment.
--- What is only needed during the nine seconds lives in Show, made at the first call of Transformation and thrown away after the last crack.
+-- Call order: Transformation from 0 to 9 (any start), then Transformed, with Strike and Impact at any time; Revert once; Destroy at any moment.
+-- What is only needed during the nine seconds lives in Show, made at the first call of Transformation and thrown away after the last crack;
+-- what is only needed afterwards lives in Rest, made at the first call of Transformed.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
@@ -18,7 +19,9 @@ local Ground = require(FxKit.Ground)
 local Kit = require(FxKit.Kit)
 local Licks = require(FxKit.Licks)
 local Mass = require(FxKit.Mass)
+local Rest = require(FxKit.Rest)
 local Show = require(FxKit.Show)
+local Touch = require(FxKit.Touch)
 
 local Fx = {}
 Fx.__index = Fx
@@ -34,6 +37,8 @@ type Fields = {
 	kit: Kit.Kit,
 	ground: Ground.Ground,
 	show: Show.Show?,
+	rest: Rest.Rest?,
+	touch: Touch.Touch,
 	mass: Mass.Mass,
 	smoke: Licks.Licks,
 	time: number, -- of the timeline; goes on after 9
@@ -49,6 +54,7 @@ type Fields = {
 	hand: number, -- side of the bitten arm, before the swap
 	isCovered: boolean, -- the cloud of the swap is there
 	blown: number, -- seconds since the release blew the smoke away
+	fall: number, -- speed of the last fall, 1 = 60 studs per second
 	scale: number,
 	side: number, -- of the last lick: they alternate
 	last: { [string]: Vector3 }?, -- where the body was when it was given back; it may be gone before the puff is
@@ -63,6 +69,9 @@ local UP = Vector3.yAxis
 local TAU = 2 * math.pi
 local VEIL = 0.5 -- cosine of 60 degrees: no dust that near to the line between the fighter and the eye
 local REVERT_HOLD = 0.75 * Config.Look.RevertTime -- closed until the body has given its place back
+local HANDOVER = 0.9 -- seconds after the end: the ribbons of the nine seconds have given their place to the scarf
+local CURLS = 0.25 -- share of the licks in use afterwards
+local FLAT = Vector3.new(1, 0, 1)
 local HUSH = 0.3 -- seconds: what is left of the nine seconds fades when they are stopped
 local smooth = Timeline.smooth
 local EYE = Vector3.zero
@@ -91,6 +100,8 @@ function Fx.new(ctx: Context): Fx
 		kit = kit,
 		ground = Ground.new(kit),
 		show = nil,
+		rest = nil,
+		touch = Touch.new(kit),
 		mass = Mass.new(kit, place),
 		smoke = Licks.new(kit, kit:Pick(5, 6, 8)),
 		time = 0,
@@ -106,6 +117,7 @@ function Fx.new(ctx: Context): Fx
 		hand = 1,
 		isCovered = false,
 		blown = math.huge,
+		fall = 0,
 		scale = Config.Look.StartScale,
 		side = 1,
 		last = nil,
@@ -145,6 +157,14 @@ local function makeShow(self: Fx): Show.Show
 	end
 	self.show = show
 	return show
+end
+
+local function makeRest(self: Fx): Rest.Rest
+	local rest = Rest.new(self.kit, function(name: string): Vector3
+		return self:Place(name)
+	end, self.root)
+	self.rest = rest
+	return rest
 end
 
 local function dropShow(self: Fx)
@@ -284,9 +304,29 @@ end
 
 -- From 5 s on: white smoke ---------------------------------------------------------------------------------------------------
 
--- Curls that leave the standing smoke, roll inward and float away. gather: 0 to 1, smoke drawn in just before the release.
+-- Curls that leave the smoke, roll inward and float away. pick: a place of that smoke. gather: 0 to 1, drawn in instead.
+local function throwCurls(self: Fx, strength: number, gather: number, dt: number, pick: (number) -> () -> Vector3)
+	local kit, smoke = self.kit, self.smoke
+	self.wait -= dt
+	local slots = #smoke.list
+	if self.wait > 0 or smoke:Busy() >= math.max(1, math.round(slots * strength)) then
+		return
+	end
+	-- spaced so that the licks are at every stage of their life at the same time
+	self.wait = kit.random:NextNumber(0.7, 1.3) * 1.1 / (slots * strength)
+	self.side = -self.side
+	if kit.random:NextNumber() < gather then
+		smoke:Throw(Licks.Inward, function()
+			return self:Place("Chest")
+		end, self.side, 1, 0.95)
+	else
+		smoke:Throw(Licks.Curl, pick(self.side), self.side, self.scale * (0.6 + 0.4 * strength), 1)
+	end
+end
+
+-- gather: smoke drawn in just before the release.
 local function stepSmoke(self: Fx, strength: number, gather: number, dt: number)
-	local kit, smoke, mass = self.kit, self.smoke, self.mass
+	local kit, mass = self.kit, self.mass
 	-- blown away by the release, so that the fighter is seen alone in the middle of the shockwave; the smoke of the shoulders grows again
 	-- while the columns of the release are still rising from them
 	self.blown += dt
@@ -297,20 +337,9 @@ local function stepSmoke(self: Fx, strength: number, gather: number, dt: number)
 	if strength <= 0.01 then
 		return
 	end
-	self.wait -= dt
-	local slots = #smoke.list
-	if self.wait <= 0 and smoke:Busy() < math.max(1, math.round(slots * strength)) then
-		-- spaced so that the licks are at every stage of their life at the same time
-		self.wait = kit.random:NextNumber(0.7, 1.3) * 1.1 / (slots * strength)
-		self.side = -self.side
-		if kit.random:NextNumber() < gather then
-			smoke:Throw(Licks.Inward, function()
-				return self:Place("Chest")
-			end, self.side, 1, 0.95)
-		else
-			smoke:Throw(Licks.Curl, mass:Pick(self.side), self.side, self.scale * (0.6 + 0.4 * strength), 1)
-		end
-	end
+	throwCurls(self, strength, gather, dt, function(side: number): () -> Vector3
+		return mass:Pick(side)
+	end)
 	for _, shoulder in self.shoulders do
 		local side = self.root.CFrame.RightVector * shoulder.side
 		local at = mass:Pick(shoulder.side)() + side * 0.6
@@ -334,23 +363,27 @@ local function blowSmoke(self: Fx)
 	end
 end
 
--- Landings of the bounce, then of the jumps.
-local function stepLanding(self: Fx, strength: number, hit: Ground.Hit?)
+-- Each time the toes graze the ground: in the bounce, at a step, at the end of a jump. Only a real fall raises dust. fall: 0 to 1.
+local function stepLanding(self: Fx, fall: number, size: number, dt: number)
+	self.touch:Step(dt)
 	local rig = self.rig
 	if not rig or rig.landed == self.landed then
 		return
 	end
 	self.landed = rig.landed
-	if hit and strength > 0.03 then
+	local hit = findGround(self)
+	if not hit then
+		return
+	end
+	local left, right = self:Place("LeftFoot"), self:Place("RightFoot")
+	local low = if math.abs(left.Y - right.Y) < 0.4 * self.scale then left:Lerp(right, 0.5) elseif left.Y < right.Y then left else right
+	self.touch:Hit(Vector3.new(low.X, hit.at.Y, low.Z), hit.normal, size * self.scale)
+	if fall > 0.45 then
 		aimFeet(self, hit, 2.6, false)
-		dustRing(self, 2 + 9 * strength)
-		local show = self.show
-		if show then
-			show.tremble = math.max(show.tremble, strength)
-			if strength > 0.3 then
-				show:Band(1.5, 7.5, 0.4)
-			end
-		end
+		dustRing(self, 8 * fall)
+	end
+	if self.show then
+		self.show.tremble = math.max(self.show.tremble, 0.35)
 	end
 end
 
@@ -369,8 +402,12 @@ local function begin(self: Fx, dt: number): boolean
 			self.smoke:Clear()
 			self.cloud:Clear()
 			self.mass:Clear()
+			self.touch:Clear()
 			if self.show then
 				self.show:Hide()
+			end
+			if self.rest then
+				self.rest:Clear()
 			end
 		end
 	else
@@ -414,7 +451,7 @@ function Fx.Transformation(self: Fx, t: number, dt: number)
 		blowSmoke(self)
 	end
 	stepSmoke(self, Timeline.smoke(t) * (1 - (1 - Effects.RestSmoke) * smooth(SHOCK + 0.3, END, t)), gather * 0.7, dt)
-	stepLanding(self, 0.5 * Timeline.bounce(t), hit)
+	stepLanding(self, 0, 1, dt)
 	self.smoke:Step(dt, EYE, self.root.CFrame.RightVector, 1)
 end
 
@@ -426,21 +463,40 @@ function Fx.Transformed(self: Fx, dt: number)
 	local t = math.max(self.time, END) + dt
 	self.time = t
 	self.scale = 1
+	local rest = self.rest or makeRest(self)
 	if not begin(self, dt) then
 		return
 	end
 	stepBurst(self, t, dt) -- removes the cover if the swap was seen from too far to end it
-	local rig = self.rig
-	if rig and rig.landed ~= self.landed then
-		local fall = math.clamp(-self.root.AssemblyLinearVelocity.Y / 60, 0, 1)
-		stepLanding(self, math.max(0.12, fall), findGround(self))
-	end
+	local velocity = self.root.AssemblyLinearVelocity
+	self.fall = math.max(self.fall * math.exp(-6 * dt), -velocity.Y / 60) -- the speed is already 0 in the frame of the landing
+	stepLanding(self, math.min(self.fall, 1), if (velocity * FLAT).Magnitude > Config.Animation.WalkSpeed then 0.7 else 1, dt)
 	local show, right = self.show, self.root.CFrame.RightVector
 	if show and not show:Step(t, dt, 1, false, 1, 1, EYE, right) then
 		dropShow(self)
 	end
-	stepSmoke(self, Effects.RestSmoke, 0, dt)
+	stepSmoke(self, Effects.RestSmoke * (1 - smooth(END + 0.1, END + HANDOVER, t)), 0, dt) -- the scarf takes its place
+	rest:Step(dt, 1, EYE, right)
+	if t > END + HANDOVER then
+		throwCurls(self, CURLS, 0, dt, function(side: number): () -> Vector3
+			return rest:Pick(side)
+		end)
+	end
 	self.smoke:Step(dt, EYE, right, 1)
+end
+
+-- Hit 1 to 4 of the basic attack, started `age` seconds ago: the white cut of his fist. It follows the body by itself and ends by itself.
+function Fx.Strike(self: Fx, index: number, age: number)
+	if not self.isOver and not self.isFar then
+		(self.rest or makeRest(self)):Strike(index, age)
+	end
+end
+
+-- One enemy hurt by hit 1 to 4, at this place.
+function Fx.Impact(self: Fx, at: Vector3, index: number)
+	if not self.isOver and not self.isFar then
+		(self.rest or makeRest(self)):Impact(at, index)
+	end
 end
 
 -- The puff that gives the avatar back. It runs on its own and removes everything when its last speck is gone.
@@ -467,7 +523,7 @@ function Fx.Revert(self: Fx, at: CFrame)
 		kit:Burst(shoulder.curl, 3)
 		kit:Burst(shoulder.drop, 8)
 	end
-	local strength = Timeline.smoke(self.time) * (if self.time > END then Effects.RestSmoke else 1)
+	local strength = if self.time > END + HANDOVER then 0 else Timeline.smoke(self.time) * (if self.time > END then Effects.RestSmoke else 1)
 	local age = 0
 	self.driver = RunService.Heartbeat:Connect(function(dt)
 		age += dt
@@ -481,6 +537,10 @@ function Fx.Revert(self: Fx, at: CFrame)
 		local hush = 1 - smooth(0, HUSH, age)
 		self.mass:Step(dt, strength * hush, 1, 1, self.scale, EYE, right)
 		self.smoke:Step(dt, EYE, right, hush)
+		self.touch:Step(dt)
+		if self.rest then
+			self.rest:Step(dt, hush, EYE, right)
+		end
 		local show = self.show
 		if show and not show:Step(self.time, dt, self.scale, false, hush, 1 - smooth(0.4, 1, age / Effects.RevertTime), EYE, right) then
 			dropShow(self)

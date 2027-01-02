@@ -23,6 +23,11 @@ local function near(got, expected, margin, what)
 	end
 end
 
+local function look(position, facing)
+	local right = facing:Cross(Vector3.yAxis).Unit
+	return roblox.CFrame.fromMatrix(position, right, Vector3.yAxis, -facing)
+end
+
 -- A running server whose end is always checked: nothing may be left behind.
 local function scenario(name, options, body)
 	local began = os.clock()
@@ -73,6 +78,18 @@ local function scenario(name, options, body)
 			end
 			return list
 		end
+		function t.click(player)
+			remotes.Request.OnServerEvent:Fire(player, "Strike")
+		end
+		function t.impacts(player) -- what this client was told about blows
+			local list = {}
+			for _, message in data[remotes.Impact].sent or {} do
+				if message.player == player then
+					table.insert(list, { from = message[1], index = message[2], at = message[3], target = message[4] })
+				end
+			end
+			return list
+		end
 		function t.held(character)
 			return character:GetAttribute("Immobilized") == true
 		end
@@ -85,6 +102,24 @@ local function scenario(name, options, body)
 		function t.move(character, position) -- as the script that brings lost swimmers back does, with nobody asked
 			character.HumanoidRootPart.AssemblyLinearVelocity = Vector3.zero
 			character:PivotTo(roblox.CFrame.new(position))
+		end
+		function t.stand(character, position, facing) -- upright, still, looking this way
+			character.HumanoidRootPart.AssemblyLinearVelocity = Vector3.zero
+			character:PivotTo(look(position, facing or -Vector3.zAxis))
+		end
+		function t.fighters(places) -- { name = { position, facing } }: transformed far from each other, then put there
+			local list, count = {}, 0
+			for playerName in places do
+				count += 1
+				list[playerName] = t.full(playerName, Vector3.new(0, 3, 2000 + 500 * count))
+				t.press(list[playerName])
+			end
+			world.run(9.05)
+			for playerName, place in places do
+				equal(t.state(list[playerName]), "Transformed", "ready")
+				t.stand(list[playerName].Character, place[1], place[2])
+			end
+			return list
 		end
 		function t.check(character) -- exactly its first values
 			local now, before = Mock.snapshot(character), saved[character]
@@ -116,7 +151,7 @@ local function scenario(name, options, body)
 		end
 		world.run(5)
 		equal(world.connections(), base, "connections left")
-		for _, module in { "GaugeService", "CombatState", "TransformationService", "Commands" } do
+		for _, module in { "GaugeService", "CombatState", "TransformationService", "Commands", "StrikeService" } do
 			for tableName, content in world.require(module).inner do
 				equal(next(content), nil, `table {module}.{tableName} not empty`)
 			end
@@ -994,6 +1029,833 @@ scenario("commands: dummies in Studio", { studio = true }, function(t)
 		end
 	end
 	world.run(5)
+end)
+
+-- Basic attack ------------------------------------------------------------------------------------------------------------
+
+local NORTH, EAST = Vector3.new(0, 0, -1), Vector3.new(1, 0, 0)
+local ORIGIN = Vector3.new(0, 3, 0)
+
+-- Runs while the button of this player is held: one click per frame, like the fastest client. Returns the hits that were
+-- started, { index, at }, at counted from now.
+local function hammer(t, player, seconds, each)
+	local began, hits, last = t.world.now, {}, nil
+	local function look_()
+		local start = player.Character and player.Character:GetAttribute("StrikeStart")
+		if start and start ~= last then
+			last = start
+			table.insert(hits, { index = player.Character:GetAttribute("StrikeIndex"), at = start - began })
+		end
+	end
+	t.click(player)
+	look_()
+	t.world.run(seconds, function()
+		if not each or each(t.world.now - began) ~= false then
+			t.click(player)
+		end
+		look_()
+	end)
+	return hits
+end
+
+local function order(hits)
+	local list = {}
+	for _, hit in hits do
+		table.insert(list, hit.index)
+	end
+	return table.concat(list, " ")
+end
+
+scenario("strike: 1-2-3-4, then again after the rest; damage, hold without a gap, throw, messages, gauge", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local foe = t.join("Foe", Vector3.new(0, 3, -6))
+	t.gauges.set(hero, 300)
+	local hurtAt, health, thrownAt, freeBetween = {}, 100, nil, 0
+	local foeBody = foe.Character
+	local hits = hammer(t, hero, 2.5, function(at)
+		if foeBody.Humanoid.Health < health then
+			health = foeBody.Humanoid.Health
+			table.insert(hurtAt, { at = at, health = health })
+		end
+		if t.fallen(foeBody) and not thrownAt then
+			thrownAt = at
+			local speed = foeBody.HumanoidRootPart.AssemblyLinearVelocity
+			near(speed.Z, -70, 1, "thrown away from the attacker")
+			near(speed.Y, 30, 4, "and upward")
+			near(speed.X, 0, 1e-3, "straight")
+			equal(data[foeBody.HumanoidRootPart].owner, "server", "by the server")
+		end
+		if #hurtAt > 0 and not thrownAt and not t.held(foeBody) then
+			freeBetween += 1
+		end
+	end)
+	equal(order(hits), "1 2 3 4 1", "order")
+	for i, at in { 0, 0.43, 0.86, 1.29, 1.29 + 0.72 + 0.35 } do
+		near(hits[i].at, at, 1e-6, `start of hit {i}`)
+	end
+	equal(#hurtAt, 4, "four blows, the fifth finds nobody")
+	for i, expected in { { 0.17, 95 }, { 0.6, 90 }, { 1.03, 85 }, { 1.59, 76 } } do
+		near(hurtAt[i].at, expected[1], 1 / 60 + 1e-6, `moment of blow {i}`)
+		equal(hurtAt[i].health, expected[2], `damage of blow {i}`)
+	end
+	equal(freeBetween, 0, "held from the first blow to the last")
+	near(thrownAt, 1.59, 1 / 60 + 1e-6, "thrown by the last one")
+	for _, player in { hero, foe } do
+		local told = t.impacts(player)
+		equal(#told, 4, `{player.Name} is told about each blow`)
+		for i, message in told do
+			equal(message.from, hero.UserId, "who")
+			equal(message.index, i, "which")
+			equal(message.target, foeBody, "whom")
+			near((message.at - Vector3.new(0, 3, -5)).Magnitude, 0, 1e-3, "where: on his side of the enemy")
+		end
+	end
+	local regen = 4 * 528 * 0.002
+	near(t.gauges.get(hero), 300 + regen - 2.5 * 1.6, 0.05, "each blow gives back a little gauge")
+	near(t.gauges.get(foe), regen, 1e-9, "to the victim too")
+	world.run(1.5)
+	equal(hero.Character:GetAttribute("StrikeIndex"), nil, "nothing left on the attacker once the series is over")
+	equal(hero.Character:GetAttribute("StrikeStart"), nil, "nor the time")
+	t.restored()
+end)
+
+scenario("strike: early, kept and late clicks", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local strikes = world.require("StrikeService")
+	local began = world.now
+	local function at(moment)
+		world.run(began + moment - world.now)
+	end
+	local function now()
+		local start = hero.Character:GetAttribute("StrikeStart")
+		return hero.Character:GetAttribute("StrikeIndex"), if start then start - began else nil
+	end
+	local function is(index, start, what)
+		local i, s = now()
+		equal(i, index, what)
+		near(s, start, 1e-6, what)
+	end
+	equal(strikes.request(hero), true, "first click")
+	at(0.1)
+	equal(strikes.request(hero), false, "much too early: lost")
+	at(0.5)
+	is(1, 0, "so nothing follows")
+	equal(strikes.request(hero), true, "late, but in time")
+	is(2, 0.5, "goes on with the second")
+	at(0.5 + 0.19)
+	equal(strikes.request(hero), true, "0.24 s before the end: kept")
+	equal(strikes.request(hero), true, "twice")
+	at(0.5 + 0.42)
+	is(2, 0.5, "not before the end")
+	at(0.95)
+	is(3, 0.93, "started exactly at the end")
+	at(0.93 + 0.43 + 0.02)
+	is(3, 0.93, "one click is kept, not two")
+	at(0.93 + 0.43 + 0.49)
+	strikes.request(hero)
+	is(4, 1.85, "end of the window")
+	at(1.85 + 0.72 + 0.05)
+	equal(strikes.request(hero), false, "rest after the last one: lost")
+	at(1.85 + 0.72 + 0.12)
+	equal(strikes.request(hero), true, "kept for the end of the rest")
+	at(1.85 + 0.72 + 0.37)
+	is(1, 1.85 + 0.72 + 0.35, "new series")
+	local second = world.now
+	at(second - began + 0.43 + 0.55)
+	equal(now(), nil, "the series is over")
+	strikes.request(hero)
+	equal(now(), 1, "too late: starts with the first again")
+end)
+
+scenario("strike: refused to anybody who is not a free, standing, transformed fighter", {}, function(t)
+	local world = t.world
+	local strikes = world.require("StrikeService")
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local foe = t.full("Foe", Vector3.new(0, 3, -5))
+	local plain = t.full("Plain", Vector3.new(0, 3, -7))
+	local body = hero.Character
+	local function refused(player, what)
+		equal(strikes.request(player), false, what)
+		t.click(player)
+		world.run(0.5)
+		equal(player.Character and player.Character:GetAttribute("StrikeStart"), nil, what)
+	end
+	refused(plain, "not transformed")
+	t.press(plain)
+	world.run(0.2)
+	refused(plain, "in the middle of his 9 seconds")
+	t.service.cancel(plain)
+	t.stand(hero.Character, ORIGIN)
+	world.run(3)
+	t.stand(foe.Character, Vector3.new(0, 3, -5))
+	foe.Character.Humanoid.Health = 100
+	body.Humanoid.Sit = true
+	refused(hero, "sitting")
+	body.Humanoid.Sit = false
+	t.combat.immobilize(body, "test", 0.6)
+	refused(hero, "locked")
+	world.run(0.3)
+	t.combat.ragdoll(body, 0.6)
+	refused(hero, "on the ground")
+	world.run(0.3)
+	equal(foe.Character.Humanoid.Health, 100, "nobody was hurt")
+	equal(strikes.request(hero), true, "free again")
+	world.run(2)
+	local ghost = Mock.new("Player")
+	t.click(ghost)
+	body.Humanoid.Health = 0
+	refused(hero, "dead")
+	hero.Character = nil
+	refused(hero, "without a body")
+end)
+
+scenario("strike: flood, junk, fast fingers; the two requests do not block each other", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local foe = t.join("Foe", Vector3.new(0, 3, -5))
+	local strikes = world.require("StrikeService")
+	local request, count = strikes.request, 0
+	strikes.request = function(player)
+		count += 1
+		return request(player)
+	end
+	local remote = world.replicated.Transformation.Remotes.Request.OnServerEvent
+	for _, junk in { 12, true, {}, "strike", "", Vector3.zero, string.rep("Strike", 20000) } do
+		remote:Fire(hero, junk)
+		world.run(0.1)
+	end
+	remote:Fire(hero)
+	equal(count, 0, "junk is not a click")
+	local lost = foe.Character.Humanoid.Health
+	local hits = hammer(t, hero, 2, function()
+		for _ = 1, 100 do
+			remote:Fire(hero, "Strike", { 1 / 0 }, hero, 9)
+		end
+	end)
+	equal(count <= 2 / 0.04 + 1, true, `flood: {count} clicks looked at in 2 s`)
+	equal(order(hits), "1 2 3 4", "and not one hit more")
+	equal(lost - foe.Character.Humanoid.Health, 24, "nor more damage")
+	world.run(2)
+	hits = {}
+	local last
+	for i = 1, 40 do -- 16 clicks per second, out of step with the hits
+		t.click(hero)
+		world.run(1 / 16)
+		local start = hero.Character:GetAttribute("StrikeStart")
+		if start ~= last then
+			last = start
+			table.insert(hits, { index = hero.Character:GetAttribute("StrikeIndex") })
+		end
+	end
+	equal(order(hits), "1 2 3 4 1", "fast fingers lose nothing: 2.5 s")
+	strikes.request = request
+	for _ = 1, 50 do
+		t.click(hero)
+	end
+	t.press(hero)
+	equal(t.state(hero), "Normal", "he can still end his transformation")
+	t.gauges.set(hero, 528)
+	for _ = 1, 50 do
+		t.click(hero)
+	end
+	world.run(0.3)
+	t.press(hero)
+	equal(t.state(hero), "Transforming", "and start the next one")
+end)
+
+scenario("strike: reach of the box, behind, sides, above, speed", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local foe = world.dummy(Vector3.new(0, 3, 900), true)
+	local root = hero.Character.HumanoidRootPart
+	root.Anchored = true -- keeps the speed given below
+	local function isHit(x, y, z, facing, speed)
+		t.stand(hero.Character, ORIGIN, facing)
+		t.stand(foe, ORIGIN + Vector3.new(x, y, z))
+		root.AssemblyLinearVelocity = speed or Vector3.zero
+		foe.Humanoid.Health = 100
+		t.click(hero)
+		equal(hero.Character:GetAttribute("StrikeIndex"), 1, "first hit")
+		world.run(1)
+		return foe.Humanoid.Health < 100
+	end
+	equal(isHit(0, 0, -11.4), true, "11 studs and half a body")
+	equal(isHit(0, 0, -11.6), false, "too far")
+	equal(isHit(0, 0, 2), false, "behind")
+	equal(isHit(0, 0, 0), true, "in the same place")
+	equal(isHit(5.9, 0, -5), true, "on the right")
+	equal(isHit(-5.9, 0, -5), true, "on the left")
+	equal(isHit(6.1, 0, -5), false, "beside the box")
+	equal(isHit(0, 5.4, -5), true, "jumping")
+	equal(isHit(0, 5.6, -5), false, "flying over")
+	equal(isHit(11, 0, 0, EAST), true, "the box turns with him")
+	equal(isHit(0, 0, -8, EAST), false, "and leaves the north")
+	equal(isHit(0, 0, 11, -NORTH), true, "south")
+	equal(isHit(0, 0, -12.9, NORTH, NORTH * 16), true, "running: 1.6 studs more")
+	equal(isHit(0, 0, -13.2, NORTH, NORTH * 16), false, "not more")
+	equal(isHit(0, 0, 1, NORTH, NORTH * 16), false, "the near side does not move")
+	equal(isHit(0, 0, -2, NORTH, NORTH * 42), true, "no hole in front of him")
+	equal(isHit(0, 0, -11.4, NORTH, NORTH * -16), true, "going back takes nothing away")
+	equal(isHit(0, 0, -16.4, NORTH, NORTH * 1e30), true, "an absurd speed gives 5 studs")
+	equal(isHit(0, 0, -16.6, NORTH, NORTH * 1e30), false, "never more")
+	equal(isHit(0, 0, -11.6, NORTH, Vector3.one * (0 / 0)), false, "nor does a speed that is not a number")
+	local hat = Mock.new("Model") -- an accessory: a part that is not directly in the body
+	local brim = Mock.new("Part")
+	brim.Size, brim.Parent, hat.Parent = Vector3.new(20, 1, 20), hat, foe
+	brim.CFrame = roblox.CFrame.new(0, 3, -12)
+	equal(isHit(0, 0, -14), false, "a huge hat does not make the body larger")
+	root.Anchored = false
+	foe:Destroy()
+end)
+
+scenario("strike: walls, low obstacles", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN, EAST } }).Hero
+	local near_, far = t.join("Near", Vector3.new(4, 3, 0)), t.join("Far", Vector3.new(9, 3, 0))
+	world.walls[1] = { x = 6 }
+	t.click(hero)
+	world.run(0.3)
+	equal(near_.Character.Humanoid.Health, 95, "in front of the wall")
+	equal(far.Character.Humanoid.Health, 100, "behind it")
+	equal(t.held(far.Character), false, "not held either")
+	equal(#t.impacts(hero), 1, "one message")
+	world.run(2)
+	world.walls[1] = { x = 6, top = 3.5 } -- a crate higher than his middle, lower than the chest of the fighter
+	t.click(hero)
+	world.run(0.3)
+	equal(far.Character.Humanoid.Health, 95, "over a low obstacle")
+	world.run(2)
+	world.walls[1] = { x = 6, top = 5.5 }
+	t.click(hero)
+	world.run(0.3)
+	equal(far.Character.Humanoid.Health, 95, "a higher one protects")
+	equal(near_.Character.Humanoid.Health, 85, "the others are still hit")
+end)
+
+scenario("strike: team, protection, merchant, dead, dummy; the eight nearest", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local red = Mock.new("Team")
+	local mate, rival = t.join("Mate", Vector3.new(1, 3, -4)), t.join("Rival", Vector3.new(-1, 3, -4))
+	local safe, dead = t.join("Safe", Vector3.new(2, 3, -4)), t.join("Dead", Vector3.new(-2, 3, -4))
+	hero.Team, hero.Neutral, mate.Team, mate.Neutral = red, false, red, false
+	rival.Team, rival.Neutral = Mock.new("Team"), false
+	local shield = Mock.new("ForceField")
+	shield.Parent = safe.Character
+	dead.Character.Humanoid.Health = 0
+	local merchant = t.watch(Mock.character("Merchant", Vector3.new(0, 3, -5)))
+	merchant.Parent = world.workspace
+	local dummy = t.watch(world.dummy(Vector3.new(0, 3, -3)))
+	t.click(hero)
+	world.run(0.3)
+	for character, expected in { [mate.Character] = 100, [safe.Character] = 100, [merchant] = 100, [rival.Character] = 95, [dummy] = 95 } do
+		equal(character.Humanoid.Health, expected, character.Name)
+		equal(t.held(character), expected < 100, `{character.Name} held`)
+	end
+	equal(hero.Character.Humanoid.Health, 100, "himself")
+	equal(#t.impacts(hero), 2, "one message for each one hurt")
+	shield:Destroy()
+	world.run(0.7) -- a held body cannot be moved
+	for _, model in { mate.Character, rival.Character, safe.Character, dummy, merchant } do
+		t.stand(model, Vector3.new(300, 3, 0))
+	end
+	world.run(3)
+	local row = {}
+	for i = 1, 11 do
+		row[i] = t.watch(world.dummy(Vector3.new(0, 3, -11.4 + i)))
+	end
+	t.click(hero)
+	world.run(0.3)
+	for i, model in row do
+		equal(model.Humanoid.Health, if i >= 4 then 95 else 100, `number {12 - i} from him`)
+	end
+end)
+
+scenario("strike: who hears about it", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local foe = t.join("Foe", Vector3.new(0, 3, -6))
+	local near_, far = t.join("Near", Vector3.new(0, 3, -304)), t.join("Far", Vector3.new(0, 3, -306))
+	local nobody = t.join("Nobody", Vector3.new(0, 3, 30))
+	t.unwatch(nobody.Character)
+	nobody.Character:Destroy()
+	nobody.Character = nil
+	t.click(hero)
+	world.run(0.3)
+	equal(#t.impacts(hero) + #t.impacts(foe) + #t.impacts(near_), 3, "those within 300 studs")
+	equal(#t.impacts(far) + #t.impacts(nobody), 0, "not the others")
+end)
+
+scenario("strike: FreeTime after the last hit, whoever attacks", {}, function(t)
+	local world = t.world
+	local list = t.fighters({ One = { ORIGIN }, Two = { Vector3.new(300, 3, 0) } })
+	local one, two = list.One, list.Two
+	local foe = t.join("Foe", Vector3.new(0, 3, -6)).Character
+	local thrownAt
+	hammer(t, one, 1.65, function()
+		thrownAt = thrownAt or (if t.fallen(foe) then world.now else nil)
+	end)
+	foe.Humanoid.Health = 100
+	world.run(thrownAt + 1.25 - world.now)
+	equal(t.combat.canAct(foe), true, "up again")
+	t.stand(foe, Vector3.new(300, 3, -6))
+	t.click(two) -- lands 1.42 s after the throw
+	world.run(0.2)
+	equal(foe.Humanoid.Health, 95, "hurt all the same")
+	equal(t.held(foe), false, "but not held")
+	hammer(t, two, 0.43)
+	equal(foe.Humanoid.Health, 90, "second blow")
+	equal(t.held(foe), true, "held again after 1.5 s")
+	world.run(3)
+	-- The last hits of two attackers, one after the other: only the first one throws.
+	foe.Humanoid.Health = 1000
+	t.stand(two.Character, Vector3.new(0, 3, -20), -NORTH) -- out of reach of each other
+	t.stand(foe, Vector3.new(0, 3, -10))
+	local throws, longest, downSince = {}, 0, nil
+	t.click(one)
+	local began = world.now
+	world.run(5, function()
+		t.stand(foe, Vector3.new(0, 3, -10)) -- as if he could not fly away: the worst corner
+		t.click(one)
+		if world.now - began > 0.6 then
+			t.click(two)
+		end
+		if t.fallen(foe) and not downSince then
+			table.insert(throws, world.now)
+			downSince = world.now
+		elseif not t.fallen(foe) then
+			downSince = nil
+		end
+		longest = math.max(longest, if downSince then world.now - downSince else 0)
+	end)
+	equal(#throws >= 2, true, "thrown again and again")
+	for i = 2, #throws do
+		equal(throws[i] - throws[i - 1] >= 1.5, true, "but not within 1.5 s")
+	end
+	equal(#t.impacts(two) > 6, true, "the other one does strike")
+	near(longest, 1.2, 2 / 60, "and never longer on the ground than one throw lasts")
+end)
+
+scenario("strike: nobody is held for more than two seconds by hits that follow each other", {}, function(t)
+	local world = t.world
+	local list = t.fighters({ One = { ORIGIN }, Two = { Vector3.new(0, 3, -12), -NORTH } })
+	local foe = t.watch(world.dummy(Vector3.new(0, 3, -6)))
+	foe.Humanoid.Health = 10000
+	-- Both stop before their last hit, which would let him go, and take turns.
+	local heldFor, longest, freeFor, pauses, count = 0, 0, 0, {}, 0
+	local began = world.now
+	world.run(20, function()
+		for name, player in list do
+			local isLate = name == "Two" and world.now - began < 0.9 -- one fills the pauses of the other
+			if player.Character:GetAttribute("StrikeIndex") ~= 3 and not isLate then
+				t.click(player)
+			end
+		end
+		if t.held(foe) then
+			if heldFor == 0 and count > 0 then
+				table.insert(pauses, freeFor)
+			end
+			count += if heldFor == 0 then 1 else 0
+			heldFor, freeFor = heldFor + 1 / 60, 0
+		else
+			heldFor, freeFor = 0, freeFor + 1 / 60
+		end
+		longest = math.max(longest, heldFor)
+	end)
+	equal(t.fallen(foe), false, "never thrown")
+	near(longest, 2, 3 / 60, "longest hold")
+	equal(#pauses >= 4, true, "held several times")
+	for _, pause in pauses do
+		equal(pause >= 1.5 - 2 / 60, true, `then left alone: {pause} s`)
+	end
+	equal(t.combat.inner.locks[foe] == nil or t.combat.isHeldBy(foe, "Strike"), true, "one single token")
+end)
+
+scenario("strike: two attackers, one dies, one leaves: the hold of the other goes on, then opens in time", {}, function(t)
+	local world = t.world
+	local list = t.fighters({ One = { ORIGIN }, Two = { Vector3.new(0, 3, -12), -NORTH }, Three = { Vector3.new(6, 3, -6), -EAST } })
+	local foe = t.join("Foe", Vector3.new(0, 3, -6)).Character
+	t.click(list.One)
+	world.run(0.3)
+	t.click(list.Two)
+	world.run(0.1)
+	t.click(list.Three)
+	world.run(0.25)
+	equal(foe.Humanoid.Health, 85, "three blows")
+	local first = world.now - 0.65 + 0.17
+	list.One.Character.Humanoid.Health = 0
+	world.leave(list.Three)
+	local opened
+	world.run(1.2, function()
+		opened = opened or (if not t.held(foe) then world.now else nil)
+	end)
+	near(opened, first + 0.4 + 0.6, 2 / 60, "0.6 s after the last blow, not before and not later")
+	equal(foe.HumanoidRootPart.Anchored, false, "free")
+end)
+
+scenario("strike: under the lock of an aura, thrown by its shockwave, and a fighter in his 9 seconds", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local aura = t.full("Aura", Vector3.new(0, 3, -44))
+	local foe = t.join("Foe", Vector3.new(0, 3, -10)).Character -- 34 studs from the aura, which does not reach the hero
+	local began = world.now
+	t.press(aura)
+	world.run(0.5)
+	equal(t.held(foe), true, "locked by the aura")
+	hammer(t, hero, 1.7)
+	equal(foe.Humanoid.Health, 95 - 24, "hurt by the four blows")
+	equal(t.fallen(foe), false, "the last one does not take him out of the aura")
+	world.run(1)
+	equal(t.held(foe), true, "still locked once the holds are over")
+	near((t.place(foe) - Vector3.new(0, 3, -10)).Magnitude, 0, 1e-3, "in his place")
+	world.run(began + 8.5 - world.now)
+	t.click(hero)
+	world.run(began + 9.02 - world.now)
+	equal(t.fallen(foe), true, "the shockwave throws him although a blow holds him")
+	world.run(3)
+	-- The aura is interrupted while a blow holds him: he is free as soon as the blow lets go.
+	t.service.cancel(aura)
+	t.gauges.set(aura, 528)
+	t.stand(aura.Character, Vector3.new(0, 3, -44))
+	t.stand(foe, Vector3.new(0, 3, -10))
+	world.run(0.5)
+	t.press(aura)
+	world.run(0.5)
+	t.click(hero)
+	world.run(0.2)
+	t.service.cancel(aura)
+	equal(t.held(foe), true, "the blow still holds")
+	world.run(0.62)
+	equal(t.held(foe), false, "and opens")
+	world.run(1)
+	-- He attacks somebody who is transforming.
+	t.gauges.set(aura, 528)
+	t.stand(foe, Vector3.new(300, 3, 0))
+	t.stand(aura.Character, Vector3.new(0, 3, -6))
+	hero.Character.Humanoid.Health, aura.Character.Humanoid.Health = 100, 100
+	t.press(aura)
+	began = world.now
+	t.service.inner.sessions[aura].caught[hero.Character] = false -- already passed by: this aura leaves him alone
+	hammer(t, hero, 1.7)
+	equal(aura.Character.Humanoid.Health, 76, "he can be hurt")
+	equal(t.fallen(aura.Character), false, "but stands firm")
+	equal(t.state(aura), "Transforming", "and goes on")
+	world.run(began + 8.7 - world.now)
+	t.click(hero) -- lands 0.13 s before the end
+	world.run(began + 9.02 - world.now)
+	equal(aura.Character.Humanoid.Health, 71, "hurt")
+	equal(t.state(aura), "Transformed", "done after 9 s")
+	equal(t.combat.canAct(aura.Character), true, "and free at once")
+end)
+
+scenario("strike: an enemy on the ground, an enemy in the air", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local foe = t.join("Foe", Vector3.new(0, 3, -6)).Character
+	t.combat.ragdoll(foe, 1.5)
+	world.run(0.1)
+	local hits = hammer(t, hero, 1.2)
+	equal(order(hits), "1 2 3", "three hits")
+	equal(foe.Humanoid.Health, 85, "hurt on the ground")
+	equal(t.fallen(foe) and not t.held(foe), true, "but not picked up")
+	t.combat.ragdoll(foe, 1.5)
+	world.run(0.5)
+	equal(t.fallen(foe), true, "thrown while he lies there")
+	equal(foe.HumanoidRootPart.Position.Z < -12, true, "far")
+	world.run(3)
+	t.restored()
+	t.stand(foe, Vector3.new(0, 8.4, -6)) -- in the middle of a jump
+	t.click(hero)
+	local height
+	world.run(0.75, function()
+		if t.held(foe) then
+			height = height or t.place(foe).Y
+			equal(t.place(foe).Y, height, "hangs in the air")
+		end
+	end)
+	equal(height ~= nil and height > 5, true, `held in the air, at {height}`)
+	world.run(2)
+	equal(t.held(foe), false, "let go")
+	near(t.place(foe).Y, 3, 1e-3, "and back on the ground")
+	t.restored()
+end)
+
+scenario("strike: stopped between the start and the blow", {}, function(t)
+	local world = t.world
+	for cause, stop in {
+		death = function(hero)
+			hero.Character.Humanoid.Health = 0
+		end,
+		leaving = function(hero)
+			world.leave(hero)
+		end,
+		respawn = function(hero)
+			t.watch(world.spawn(hero, Vector3.new(0, 3, 50)))
+		end,
+		["end of the transformation"] = function(hero)
+			t.service.cancel(hero)
+		end,
+		["empty gauge"] = function(hero)
+			t.gauges.set(hero, 0)
+		end,
+		lock = function(hero)
+			t.combat.immobilize(hero.Character, "test", 0.3)
+		end,
+		ragdoll = function(hero)
+			t.combat.ragdoll(hero.Character, 0.3)
+		end,
+		seat = function(hero)
+			hero.Character.Humanoid.Sit = true
+			world.run(0.05)
+			hero.Character.Humanoid.Sit = false
+		end,
+		void = function(hero)
+			hero.Character:Destroy()
+		end,
+	} do
+		local hero = t.fighters({ [cause] = { ORIGIN } })[cause]
+		local foe = t.join("Foe of " .. cause, Vector3.new(0, 3, -6))
+		local body = hero.Character
+		t.click(hero)
+		world.run(0.1)
+		equal(body:GetAttribute("StrikeIndex"), 1, cause)
+		stop(hero)
+		world.step(1 / 60)
+		equal(body:GetAttribute("StrikeIndex"), nil, `{cause}: no hit any more`)
+		equal(body:GetAttribute("StrikeStart"), nil, `{cause}: no hit any more`)
+		world.run(0.4)
+		equal(foe.Character.Humanoid.Health, 100, `{cause}: the blow is lost`)
+		equal(#t.impacts(foe), 0, `{cause}: nobody is told`)
+		if hero.Parent and t.state(hero) == "Transformed" then
+			t.click(hero)
+			equal(body:GetAttribute("StrikeIndex"), 1, `{cause}: then the series starts again`)
+			world.run(0.3)
+			equal(foe.Character.Humanoid.Health, 95, `{cause}: as usual`)
+		end
+		if hero.Parent then
+			world.leave(hero)
+		end
+		world.leave(foe)
+	end
+end)
+
+scenario("strike: being stopped does not shorten the rest", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local hits = hammer(t, hero, 1.3)
+	equal(order(hits), "1 2 3 4", "last hit just started")
+	local began = world.now - 1.3 + 1.29
+	hero.Character.Humanoid.Sit = true
+	world.run(0.05)
+	hero.Character.Humanoid.Sit = false
+	local startedAt
+	world.run(1.2, function()
+		t.click(hero)
+		startedAt = startedAt or hero.Character:GetAttribute("StrikeStart")
+	end)
+	near(startedAt - began, 0.72 + 0.35, 1e-3, "the next series waits as long as without it")
+end)
+
+scenario("strike: an enemy who comes in late, or goes in time", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local inTime, late, gone = t.join("InTime", Vector3.new(0, 3, -40)), t.join("Late", Vector3.new(0, 3, -40)), t.join("Gone", Vector3.new(0, 3, -5))
+	t.click(hero)
+	world.run(0.15)
+	t.stand(inTime.Character, Vector3.new(0, 3, -6))
+	t.stand(gone.Character, Vector3.new(0, 3, -40))
+	world.run(0.05)
+	t.stand(late.Character, Vector3.new(0, 3, -6))
+	world.run(0.2)
+	equal(inTime.Character.Humanoid.Health, 95, "there at the moment of the blow")
+	equal(gone.Character.Humanoid.Health, 100, "dodged")
+	equal(late.Character.Humanoid.Health, 100, "a blow lasts one instant")
+	t.click(hero)
+	world.run(0.3)
+	equal(late.Character.Humanoid.Health, 95, "the next one finds him")
+end)
+
+scenario("strike: two fighters against each other", {}, function(t)
+	local world = t.world
+	local list = t.fighters({ One = { ORIGIN }, Two = { Vector3.new(0, 3, -6), -NORTH } })
+	local one, two = list.One.Character, list.Two.Character
+	t.click(list.Two)
+	world.now += 0.001
+	t.click(list.One)
+	world.run(0.3)
+	equal(one.Humanoid.Health, 95, "the first click wins, even in the same step")
+	equal(two.Humanoid.Health, 100, "the other blow is stopped")
+	equal(one:GetAttribute("StrikeStart"), nil, "and his series with it")
+	equal(t.held(one), true, "held")
+	t.press(list.One)
+	equal(t.state(list.One), "Normal", "he may end his transformation while he is held")
+	world.run(1)
+	equal(t.combat.canAct(one), true, "and is free afterwards")
+end)
+
+scenario("strike: the server hangs in the middle of a hit", {}, function(t)
+	local world = t.world
+	local hero = t.fighters({ Hero = { ORIGIN } }).Hero
+	local foe = t.join("Foe", Vector3.new(0, 3, -6)).Character
+	t.click(hero)
+	world.run(0.1)
+	world.step(4)
+	equal(foe.Humanoid.Health, 95, "the blow lands late, once")
+	world.run(0.5)
+	equal(foe.Humanoid.Health, 95, "once")
+	world.run(1)
+	t.click(hero)
+	world.run(0.3)
+	t.click(hero) -- kept
+	world.step(4)
+	equal(hero.Character:GetAttribute("StrikeIndex"), 2, "the kept click still counts")
+	near(hero.Character:GetAttribute("StrikeStart"), world.now, 0.1 + 1e-6, "from now, not from seconds ago")
+	-- the remotes of a late frame are read before its step: a click must not take the place of a blow that is still due
+	world.run(2)
+	foe.Humanoid.Health = 100
+	t.stand(foe, Vector3.new(0, 3, -6))
+	t.click(hero)
+	world.run(0.1)
+	world.now += 0.5
+	t.click(hero)
+	world.step(1 / 60)
+	equal(foe.Humanoid.Health, 95, "the blow of the hit before lands first")
+	equal(hero.Character:GetAttribute("StrikeIndex"), 2, "then the next hit starts")
+	world.run(0.3)
+	equal(foe.Humanoid.Health, 90, "and lands in its turn")
+end)
+
+scenario("strike: an error in one blow does not stop the others", { warnings = 1 }, function(t)
+	local world = t.world
+	local list = t.fighters({ One = { ORIGIN }, Two = { Vector3.new(300, 3, 0) } })
+	local first, second = t.join("First", Vector3.new(0, 3, -6)).Character, t.join("Second", Vector3.new(300, 3, -6)).Character
+	local deal = t.damage.deal
+	t.damage.deal = function(hit)
+		if hit.target == first then
+			error("broken on purpose")
+		end
+		return deal(hit)
+	end
+	t.click(list.One)
+	t.click(list.Two)
+	world.run(0.3)
+	t.damage.deal = deal
+	equal(second.Humanoid.Health, 95, "the other blow lands")
+	equal(t.held(first), false, "nobody trapped")
+	world.run(0.2)
+	t.click(list.One)
+	world.run(0.3)
+	equal(first.Humanoid.Health, 95, "and the next one of the same player")
+end)
+
+scenario("strike: chaos, 6 fighters and 2 dummies, 4 minutes of blows, auras, deaths and departures", {}, function(t)
+	local world = t.world
+	local crowd, count = {}, 0
+	local function place()
+		return Vector3.new(random.next() * 60, 3, random.next() * 60)
+	end
+	local function newcomer()
+		count += 1
+		return t.full("F" .. count, place(), count % 2 == 0)
+	end
+	for i = 1, 6 do
+		crowd[i] = newcomer()
+	end
+	for _ = 1, 2 do
+		local dummy = world.dummy(place())
+		dummy.Humanoid.MaxHealth, dummy.Humanoid.Health = 1e6, 1e6
+		t.watch(dummy)
+	end
+	local locks = t.combat.inner.locks
+	local onlyHits, lastIndex, started, holds, throws = {}, {}, 0, 0, 0
+	for tick = 1, 240 * 60 do
+		for _, player in crowd do -- nearly everybody hammers his button, turned to somebody
+			if random.next() < 0.3 then
+				t.click(player)
+			end
+			if random.next() < 0.02 and t.combat.canAct(player.Character) then
+				local aim = crowd[math.floor(random.next() * 6) + 1].Character
+				local way = aim.HumanoidRootPart.Position - player.Character.HumanoidRootPart.Position
+				way = Vector3.new(way.X, 0, way.Z)
+				if way.Magnitude > 1 then
+					t.stand(player.Character, player.Character.HumanoidRootPart.Position, way.Unit)
+					data[player.Character].walk = way.Unit * 16
+				end
+			end
+		end
+		if random.next() < 0.03 then
+			local i = math.floor(random.next() * 6) + 1
+			local player, dice = crowd[i], random.next()
+			local character = player.Character
+			if dice < 0.3 then
+				if t.state(player) == "Normal" then
+					t.gauges.set(player, 528)
+					t.press(player)
+				end
+			elseif dice < 0.31 then
+				t.unwatch(character)
+				t.watch(world.spawn(player, place(), random.next() < 0.5))
+			elseif dice < 0.32 then
+				t.unwatch(character)
+				world.leave(player)
+				crowd[i] = newcomer()
+			elseif dice < 0.34 then
+				t.service.cancel(player)
+			elseif dice < 0.5 then
+				t.stand(character, place())
+			elseif character.Humanoid.Health > 0 then
+				character.Humanoid.Health = 100
+			end
+		end
+		world.step(1 / 60)
+		for _, model in world.workspace:GetChildren() do
+			local held, fallen = t.held(model), t.fallen(model)
+			equal(held and fallen, false, "never locked and thrown at once")
+			equal(model.HumanoidRootPart.Anchored, held, "anchored exactly while locked")
+			local byHit, byAura = false, false
+			for token in if held then locks[model].tokens else {} do
+				if token == "Strike" then
+					byHit = true
+				else
+					byAura = true
+					equal(t.service.inner.sessions[token.player], token, "held by a living session")
+				end
+			end
+			onlyHits[model] = if byHit and not byAura then (onlyHits[model] or 0) + 1 / 60 else 0
+			equal(onlyHits[model] <= 2 + 2 / 60, true, `held by hits for {onlyHits[model]} s`)
+			holds += if byHit then 1 else 0
+			throws += if fallen then 1 else 0
+			if model.Humanoid.Health <= 0 then
+				equal(held or fallen or model:GetAttribute("StrikeStart") ~= nil, false, "the dead are let go and do not strike")
+			elseif tick % 20 == 0 and not held and not fallen and not model:GetAttribute("StrikeStart") then
+				t.check(model)
+			end
+		end
+		for _, player in crowd do
+			local character = player.Character
+			local start, index = character:GetAttribute("StrikeStart"), character:GetAttribute("StrikeIndex")
+			equal(start == nil, index == nil, "both or none")
+			if start then
+				equal(t.state(player) == "Transformed" and t.combat.canAct(character), true, "only free fighters strike")
+				local last = lastIndex[character]
+				if not last or last.start ~= start then
+					started += 1
+					equal(index == 1 or (last ~= nil and index == last.index + 1), true, "in order")
+					if last then
+						equal(start - last.start >= (if last.index == 4 then 1.07 else 0.43) - 1e-6, true, "not faster than the rhythm")
+					end
+					lastIndex[character] = { start = start, index = index }
+				end
+			end
+			if character.Humanoid.Health <= 0 and random.next() < 0.02 then
+				t.unwatch(character)
+				t.watch(world.spawn(player, place(), random.next() < 0.5))
+			end
+		end
+	end
+	equal(started > 500 and holds > 1000 and throws > 1000, true, `the chaos really did something: {started} hits, {holds}, {throws}`)
 end)
 
 print(`{done - failed} of {done} scenarios passed`)

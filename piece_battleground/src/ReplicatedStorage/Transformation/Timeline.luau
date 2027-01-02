@@ -10,7 +10,7 @@ Timeline.SMOKE_START = 5
 Timeline.BOUNCE_START = 5
 Timeline.STANCE = 7 -- final proportions between 7 and 8
 Timeline.SHOCK = 8 -- the circular shockwave leaves; it reaches the full radius at 9
-Timeline.BOUNCE_PERIOD = 0.72
+Timeline.LANDINGS = { 5.42, 6.89, 8.62 } -- the toes touch the ground for an instant; then again every Config.Animation.IdlePeriod, for ever
 
 export type Growth = { chest: number, arms: number, fists: number, legs: number, scale: number }
 
@@ -62,8 +62,8 @@ end
 function Timeline.wind(t: number): number
 	return smooth(5, 6, t) * (1 - smooth(8.6, 9, t))
 end
-function Timeline.bounce(t: number): number
-	return smooth(5, 6.2, t) * (1 - 0.65 * smooth(7, 7.6, t))
+function Timeline.bounce(t: number): number -- of the landings: the first hop is small, the last one comes from the height of the release
+	return smooth(5, 5.3, t) * (0.6 + 0.4 * smooth(5.5, 8.6, t))
 end
 
 -- Radius of the shockwave as a share of the aura radius: 0 before 8 s, 1 at 9 s.

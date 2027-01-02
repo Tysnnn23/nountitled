@@ -15,7 +15,7 @@ local BUILT_IN: { [string]: string } = {
 	Smoke = PUFF, Dust = PUFF, DustB = PUFF, CurlR = PUFF, CurlL = PUFF,
 	Trunk = SOFT, RibbonA = SOFT, RibbonB = SOFT, Whip = SOFT, Wind = SOFT,
 	Glow = SOFT, Ink = SOFT, Ember = SOFT, Flash = STAR, Shock = SOFT,
-	Crack = RING, CrackStrip = SOFT,
+	Crack = RING, CrackStrip = SOFT, White = "", -- a beam without a picture is plain
 }
 local SHEETS: { [string]: boolean } = { Smoke = true, Dust = true, DustB = true, CurlR = true, CurlL = true }
 

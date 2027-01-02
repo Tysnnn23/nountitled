@@ -4,6 +4,7 @@
 -- always given back.
 -- A failure in the body or in the effects is contained here: the rest goes on, and without a body the avatar is shown.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage:WaitForChild("Transformation")
 local AvatarPose = require(Shared.AvatarPose)
@@ -43,6 +44,15 @@ type Fields = {
 	tag: NameTag.NameTag?, -- for the others only: nobody sees his own name
 	sound: Sounds.Playing?,
 	filter: Motion.Filter,
+	away: number, -- studs from the eye
+	hitStart: number, -- the last hit of the basic attack, server time
+	hitIndex: number,
+	isHitForRig: boolean, -- still to be told
+	isHitForFx: boolean,
+	landed: number?, -- landings of the body at the last frame
+	sinceRing: number,
+	airTime: number, -- of the jump, known until just after its end
+	groundTime: number,
 }
 export type View = typeof(setmetatable({} :: Fields, View))
 
@@ -50,6 +60,11 @@ local DURATION, SWAP = Timeline.DURATION, Timeline.SWAP
 local PREPARE = 0.4 -- the body is built before it is shown, so that the swap itself costs nothing
 local AFTER = 3 -- seconds left to the last puff after the avatar is back
 local AVATAR_BACK = 0.35 -- share of RevertTime: the puff is thick by then
+local SWING_LATE = 0.25 -- seconds: the sound of a hit that is older says nothing any more
+local SLIDE_OVER = 0.12 -- after the lunge, until the body stands still again
+local RING_GAP = 0.15 -- seconds between two steel sounds
+local RING_IDLE, RING_MOVING, RING_JUMP = 0.85, 0.55, 1
+local JUMPED = 0.3 -- seconds in the air: less is a step
 
 local reported: { [string]: boolean } = {}
 local function report(what: string, message: any)
@@ -57,6 +72,15 @@ local function report(what: string, message: any)
 		reported[what] = true
 		warn(("[Transformation] Erreur (%s), la suite continue sans : %s"):format(what, tostring(message)))
 	end
+end
+
+-- Runs something that may break without stopping the rest: one warning, then it is left out.
+function View.attempt(what: string, action: (...any) -> ...any, ...: any): boolean
+	local ok, message = pcall(action, ...)
+	if not ok then
+		report(what, message)
+	end
+	return ok
 end
 
 local function template(): Model?
@@ -93,6 +117,15 @@ function View.new(subject: Subject, quality: number, t: number): View
 		tag = nil,
 		sound = nil,
 		filter = Motion.new(),
+		away = 0,
+		hitStart = -math.huge,
+		hitIndex = 0,
+		isHitForRig = false,
+		isHitForFx = false,
+		landed = nil :: number?,
+		sinceRing = math.huge,
+		airTime = 0,
+		groundTime = 0,
 	} :: Fields, View)
 	self:MakeFx()
 	if t < DURATION then
@@ -211,8 +244,9 @@ end
 -- Seconds to show now, or nil when a distant fighter can wait for the next frame.
 function View.Due(self: View, dt: number, eye: Vector3): number?
 	self.debt += dt
+	self.away = (self.subject.root.Position - eye).Magnitude
 	if not self.subject.isLocal then
-		local away = (self.subject.root.Position - eye).Magnitude
+		local away = self.away
 		local wait = if away > 500 then 0.1 elseif away > 220 then 0.033 else 0
 		if self.debt < wait then
 			return nil
@@ -230,6 +264,14 @@ function View.Motion(self: View, dt: number): Motion.Motion
 	return Motion.step(self.filter, velocity, isHeld, dt)
 end
 
+-- Starts the running hit in the body or in the effects, with its age before the `dt` seconds that they are about to add.
+local function startHit(self: View, what: string, action: (...any) -> (), target: any, dt: number)
+	local age = Workspace:GetServerTimeNow() - self.hitStart - dt
+	if age < Config.Strike.Hits[self.hitIndex].Length then
+		View.attempt(what, action, target, self.hitIndex, math.max(age, 0))
+	end
+end
+
 local function animate(self: View, rig: Rig.Rig, t: number, dt: number)
 	if t < DURATION then
 		rig:Transformation(t, dt)
@@ -238,8 +280,61 @@ local function animate(self: View, rig: Rig.Rig, t: number, dt: number)
 	if not self.isBodyFinal then
 		self.isBodyFinal = true
 		rig:Transformation(DURATION, dt) -- the exact last state, also for who arrives after it
+	elseif self.isHitForRig then -- never in the first frame: the body has to stand before it can hit
+		self.isHitForRig = false
+		startHit(self, "coup", rig.Strike, rig, dt)
 	end
 	rig:Transformed(dt, self:Motion(dt))
+end
+
+-- Steel rings each time the toes touch the ground, once transformed: the 9 seconds have it in their own sound.
+local function ring(self: View, rig: Rig.Rig, t: number, dt: number)
+	local landed, before = rig.landed, self.landed
+	self.landed = landed
+	self.sinceRing += dt
+	local motion = self.filter.out
+	if motion.grounded then
+		self.groundTime += dt
+		if self.groundTime > RING_GAP then
+			self.airTime = 0
+		end
+	else
+		self.airTime += dt
+		self.groundTime = 0
+	end
+	if t < DURATION or not before or landed <= before or self.sinceRing < RING_GAP or self.away > Config.Sound.RollOffMax then
+		return
+	end
+	self.sinceRing = 0
+	local power = if self.airTime > JUMPED then RING_JUMP elseif motion.speed > 2 then RING_MOVING else RING_IDLE
+	View.attempt("son", Sounds.bounce, self.subject.root, power)
+end
+
+-- The last hit that this fighter has started, told again every frame: each one is played once, at its true age, and not
+-- at all when it is already over.
+function View.Hit(self: View, index: number, start: number)
+	if start == self.hitStart then
+		return
+	end
+	self.hitStart = start
+	local hit = Config.Strike.Hits[index]
+	local age = Workspace:GetServerTimeNow() - start
+	if not hit or self.revert or age >= hit.Length then
+		return
+	end
+	self.hitIndex, self.isHitForRig, self.isHitForFx = index, true, true
+	Motion.calm(self.filter, Config.Strike.LungeTime + SLIDE_OVER)
+	if age < SWING_LATE and self.away <= Config.Sound.RollOffMax then
+		View.attempt("son", Sounds.strike, self.subject.root, index)
+	end
+end
+
+-- One of his blows has landed on somebody.
+function View.Impact(self: View, at: Vector3, index: number)
+	local fx = self.fx
+	if fx and not self.revert then
+		View.attempt("impact", fx.Impact, fx, at, index)
+	end
 end
 
 -- zoom: distance from the eye to the fighter of the local player, who must not see his own body from the inside.
@@ -298,6 +393,7 @@ function View.UpdateBody(self: View, t: number, dt: number, zoom: number)
 		self:LoseRig(message)
 		return
 	end
+	ring(self, rig, t, dt)
 	local avatar = self.avatar
 	if not avatar then
 		self:HideAvatar()
@@ -325,6 +421,9 @@ local function play(self: View, fx: Fx.Fx, t: number, dt: number)
 		if self.fxRan then
 			fx:Transformation(DURATION, dt)
 		end
+	elseif self.isHitForFx and not self.isHitForRig then -- the fist moves first
+		self.isHitForFx = false
+		startHit(self, "effets du coup", fx.Strike, fx, dt)
 	end
 	fx:Transformed(dt)
 end

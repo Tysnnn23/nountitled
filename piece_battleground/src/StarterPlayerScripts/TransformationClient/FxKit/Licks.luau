@@ -19,6 +19,7 @@ export type Lick = {
 	flat: boolean?, -- lies in the world instead of facing the eye: wind around the body
 	spread: number?, -- the whole curve moves away from its origin: size at the end of its life, 1 at the start
 	rise: number?, -- studs: how high it has floated at the end of its life, once it has left the body
+	tint: string?, -- colour of Config.Effects.Colors, instead of the one of all the licks of this stock
 }
 type Live = {
 	beam: Beam,
@@ -32,8 +33,9 @@ type Live = {
 	age: number,
 	turn: number, -- radians per second, flat licks only
 	strength: number,
+	way: Vector3?, -- where Z points, when the curve does not turn toward the eye: the wind of a run flows backward
 }
-type Fields = { kit: Kit.Kit, list: { Live } }
+type Fields = { kit: Kit.Kit, list: { Live }, color: ColorSequence }
 export type Licks = typeof(setmetatable({} :: Fields, Licks))
 
 local v = Vector3.new
@@ -89,6 +91,26 @@ Licks.Ray = { -- the release: straight lines of air that shoot from the chest
 	{ picture = "Wind", width = 1.8, life = 0.3, path = { v(3, -1.8, 0.8), v(6.4, -3, 0.8), v(10.6, -4, 0.4), v(15, -4.6, 0) } },
 } :: { Lick }
 
+-- Once transformed (Breeze.luau). White feathers of air that leave the waist, outward and down, or up along the arm.
+Licks.Feather = {
+	{ picture = "RibbonB", width = 2.2, life = 0.5, path = { v(1.8, 0.2, 0.8), v(3.1, 0.8, 1.2), v(4.5, 0.6, 1), v(5.4, -0.8, 0.6) } },
+	{ picture = "Whip", width = 3, life = 0.45, path = { v(2.2, -0.8, 1), v(3.4, 0.4, 1.4), v(4.4, 1.3, 1), v(5.8, 1.8, 0.6) } },
+	{ picture = "RibbonB", width = 1.6, life = 0.5, path = { v(2.6, 2.2, 0.6), v(3.8, 2.4, 0.8), v(4.7, 1.5, 0.8), v(4.8, 0, 0.6) } },
+	{ picture = "Whip", width = 2.4, life = 0.4, path = { v(-0.6, 0, 1.9), v(0.8, -0.4, 2.2), v(2.4, -0.2, 2), v(3.6, 0.8, 1.4) } },
+} :: { Lick }
+Licks.Azure = { -- a soft pale blue light that stands beside an arm or a hip
+	{ picture = "Glow", width = 0.9, life = 0.5, rise = 0.4, path = { v(2.2, -1.8, 0), v(2.9, -0.6, 0), v(3.2, 1, 0), v(2.7, 2.8, 0) }, tint = "Azure" },
+	{ picture = "Glow", width = 0.7, life = 0.42, rise = 0.8, path = { v(2.6, 0.2, 0), v(3.3, 0.9, 0), v(3.8, 2, 0), v(4, 3.6, 0) }, tint = "Azure" },
+	{ picture = "Whip", width = 2.6, life = 0.4, path = { v(2, -2, 0.6), v(3.2, -1.7, 0.8), v(3.9, -0.7, 0.8), v(4, 0.8, 0.6) }, tint = "Azure" },
+} :: { Lick }
+Licks.Stream = { -- lines of wind along the run: X outward, Y up, Z backward. They open around him and close behind
+	{ picture = "Wind", width = 1.6, life = 0.42, path = { v(1, 2.4, -4.6), v(4, 3.4, -1.6), v(4.6, 3.4, 3), v(3.4, 2.6, 8) } },
+	{ picture = "Wind", width = 1.3, life = 0.36, path = { v(1.2, -1, -4.4), v(4.4, -1.4, -1.4), v(4.8, -1.6, 2.6), v(3.8, -1.2, 7) } },
+	{ picture = "Whip", width = 2.2, life = 0.4, path = { v(0.8, 4, -3.4), v(2.4, 5.8, -0.4), v(2.8, 5.8, 3), v(1.6, 4.6, 7.4) } },
+	{ picture = "Wind", width = 1.8, life = 0.38, path = { v(2.4, 0.6, -4.8), v(5.6, 1, -1.8), v(6.2, 1, 2.6), v(5.4, 0.8, 7.6) } },
+	{ picture = "Whip", width = 1.8, life = 0.34, path = { v(1.4, 0.8, 1), v(3, 0.2, 2.6), v(3, -0.6, 5), v(1.8, -0.8, 8.4) }, tint = "Azure" },
+} :: { Lick }
+
 local smooth = function(a: number, b: number, t: number): number
 	local x = math.clamp((t - a) / (b - a), 0, 1)
 	return x * x * (3 - 2 * x)
@@ -111,9 +133,10 @@ function Licks.new(kit: Kit.Kit, count: number, color: Color3?): Licks
 			age = 0,
 			turn = 0,
 			strength = 1,
+			way = nil,
 		}
 	end
-	local self: Licks = setmetatable({ kit = kit, list = list } :: Fields, Licks)
+	local self: Licks = setmetatable({ kit = kit, list = list, color = ColorSequence.new(color or Kit.colors.Smoke) } :: Fields, Licks)
 	return self
 end
 
@@ -127,9 +150,16 @@ function Licks.Busy(self: Licks): number
 	return n
 end
 
+local tints: { [string]: ColorSequence } = {}
+local function tinted(name: string): ColorSequence
+	local known = tints[name] or ColorSequence.new(Kit.colors[name])
+	tints[name] = known
+	return known
+end
+
 -- side: +1 when outward is the right of the fighter, -1 for the left. which: number of the lick, any when nil.
--- false when every beam is in use.
-function Licks.Throw(self: Licks, choices: { Lick }, place: () -> Vector3, side: number, scale: number, strength: number, which: number?): boolean
+-- way: see Live. false when every beam is in use.
+function Licks.Throw(self: Licks, choices: { Lick }, place: () -> Vector3, side: number, scale: number, strength: number, which: number?, way: Vector3?): boolean
 	for _, live in self.list do
 		if not live.lick then
 			local random = self.kit.random
@@ -140,7 +170,8 @@ function Licks.Throw(self: Licks, choices: { Lick }, place: () -> Vector3, side:
 			live.age, live.flip = 0, 0
 			live.yaw = random:NextNumber(0, 2 * math.pi)
 			live.turn = -random:NextNumber(4.2, 6)
-			live.strength = strength
+			live.strength, live.way = strength, way
+			live.beam.Color = if lick.tint then tinted(lick.tint) else self.color
 			live.beam.Texture = Textures.get(lick.picture).id
 			return true
 		end
@@ -180,6 +211,9 @@ function Licks.Step(self: Licks, dt: number, eye: Vector3, facing: Vector3, seen
 			live.yaw += live.turn * dt
 			out = Vector3.new(math.cos(live.yaw), 0, math.sin(live.yaw))
 			near = Vector3.new(-out.Z, 0, out.X)
+		elseif live.way then
+			near = live.way
+			out = Vector3.yAxis:Cross(near) * live.side
 		else
 			local toEye = (eye - origin) * Vector3.new(1, 0, 1)
 			near = if toEye.Magnitude > 0.05 then toEye.Unit else Vector3.zAxis

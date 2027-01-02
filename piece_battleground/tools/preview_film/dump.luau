@@ -1,8 +1,10 @@
--- Plays the whole transformation outside Roblox as the local player sees it, and writes every frame (see film.sh).
---   lune run tools/preview_film/dump.luau <out.json> [fps] [from] [to]
--- The real Controller, View, CameraRig, Rig, AvatarPose and Fx run together, in their real order. Three mocks carry them:
--- the client (tests/client_mock), the body (tools/preview/mock) and the effects (tests/fx_mock).
--- Variables: YAW (the player's own camera around him, 0 = right behind), PITCH, ZOOM, QUALITY (1 to 3), SEED.
+-- Plays a film outside Roblox as the local player sees it, and writes every frame and every sound (see film.sh).
+--   lune run tools/preview_film/dump.luau <out.json> <transformation|demo> [fps] [from] [to]
+-- The real Controller, View, CameraRig, Input, Lunge, Motion, Sounds, Rig, AvatarPose and Fx run together, in their real order.
+-- Three mocks carry them: the client (tests/client_mock), the body (tools/preview/mock) and the effects (tests/fx_mock).
+-- What Roblox and the server would do is done here in a simple way: a humanoid that walks and jumps, a server that answers the
+-- clicks with the rules of Config.Strike, and dolls that are locked, pushed and thrown.
+-- Variables: YAW, PITCH, ZOOM (the player's own camera in the transformation), QUALITY (1 to 3), SEED, PING (seconds, both ways).
 local fs = require("@lune/fs")
 local process = require("@lune/process")
 local roblox = require("@lune/roblox")
@@ -10,15 +12,19 @@ local serde = require("@lune/serde")
 local Body = require("../preview/mock")
 local Client = require("../../tests/client_mock")
 local Effects = require("../../tests/fx_mock")
+local Stories = require("./stories")
 
-local out, fps = process.args[1], tonumber(process.args[2]) or 24
-local from, to = tonumber(process.args[3]) or 0, tonumber(process.args[4]) or 11.5
 local function setting(name: string, default: number): number
 	return tonumber(process.env[name]) or default
 end
-local Vector3, CFrame = roblox.Vector3, Client.CFrame -- its lookAt is the one of Roblox, lune mirrors it
+local out, title, fps = process.args[1], process.args[2], tonumber(process.args[3]) or 30
+local story = assert(Stories[title], "unknown film " .. tostring(title))(setting)
+local from, to = tonumber(process.args[4]) or 0, math.min(tonumber(process.args[5]) or story.length, story.length)
+local Vector3, CFrame, Enum = roblox.Vector3, Client.CFrame, Client.Enum -- its lookAt is the one of Roblox, lune mirrors it
 local FEET = 3 -- height of the root part
-local GRAVITY = 196.2
+local GRAVITY, JUMP = 196.2, 53 -- studs/s2, studs/s: 7.2 studs high, as by default
+local FLAT = Vector3.new(1, 0, 1)
+math.randomseed(setting("SEED", 5)) -- the small differences of pitch of Sounds.luau
 
 -- The three worlds --------------------------------------------------------------------------------------------------------
 local skeleton = process.env.FIGHTER_SKELETON or "/tmp/claude-0/s/791550625914/scratchpad/work/assets/skeleton.json"
@@ -27,6 +33,7 @@ local fighter, info = Body.fighter(skeleton, {})
 local contour = fighter:FindFirstChild("Ink_Limbs") -- the effects light it up
 contour.Color, contour.Material = roblox.Color3.fromRGB(22, 13, 16), roblox.Enum.Material.SmoothPlastic
 local avatar, avatarParts = Body.avatar("Motor6D", CFrame.new(0, FEET, 0))
+local stand = Body.character(CFrame.new(0, FEET, 0)) -- what the body follows
 local world = Effects.world({ seed = setting("SEED", 5) })
 world.import(false)
 rawset(world.workspace.Terrain, "GetMaterialColor", function()
@@ -34,67 +41,242 @@ rawset(world.workspace.Terrain, "GetMaterialColor", function()
 end)
 
 local client, body
-local function look() -- the camera of this instant, for the effects
+local function look() -- the camera of this instant, for the effects and for the body, which moves less often when it is far
 	world.camera.CFrame, world.camera.FieldOfView = client.camera.CFrame, client.camera.FieldOfView
+	Body.workspace.CurrentCamera.CFrame = client.camera.CFrame
 end
 client = Client.client({
 	AvatarPose = { new = function()
 		return load("AvatarPose").new(avatar)
 	end },
 	Rig = { new = function()
-		body = assert(load("Rig").new(fighter, Body.character(CFrame.new(0, FEET, 0))), table.concat(Body.warnings, "\n"))
+		body = assert(load("Rig").new(fighter, stand), table.concat(Body.warnings, "\n"))
 		return body
 	end },
 	Fx = { new = function(context)
 		look()
 		local fx = world.Fx.new({ character = world.character, root = world.root, rig = nil, isLocal = context.isLocal, quality = context.quality })
-		local seen = {}
-		for _, name in { "Transformation", "Transformed", "Revert", "SetRig", "Destroy" } do
-			seen[name] = function(_, ...)
+		return setmetatable({}, { __index = function(_, name) -- each method, whatever it is called
+			return function(_, ...)
 				look()
 				return fx[name](fx, ...)
 			end
-		end
-		return seen
+		end })
 	end },
 })
 local Config, Timeline = client.module("Config"), client.module("Timeline")
-Config.Sound.TransformationId = 1 -- any: the real module then says when the sound starts
+Config.Sound.FileId = 1 -- any: the real module then plays
 Client.make("Model", Config.FighterName, client.shared)
-client.player:SetAttribute("VfxQ", setting("QUALITY", 3))
-local character = client.character(client.player)
+local player = client.player
+player.UserId = 1
+player:SetAttribute("VfxQ", setting("QUALITY", 3))
+local character = client.character(player)
 local root, humanoid = character.HumanoidRootPart, character.Humanoid
 humanoid.CameraOffset = Vector3.zero
 
--- The default camera of Roblox: it looks 1.5 studs above the root part of an R15 body, plus CameraOffset.
-local function ownCamera()
-	local focus = root.Position + Vector3.new(0, 1.5, 0) + humanoid.CameraOffset
-	local turned = CFrame.fromOrientation(math.rad(setting("PITCH", -15)), math.rad(setting("YAW", 25)), 0)
-	client.focus = CFrame.new(focus)
-	client.look = CFrame.new(focus - turned.LookVector * setting("ZOOM", 12.5)) * turned
+-- Every sound that the real module plays: what, when, and then how loud and where at each step -----------------------------------
+local now = 0 -- of the film: 0 is its first picture
+local made, sounds, ears = {}, {}, {}
+local newInstance = Client.Instance.new
+Client.Instance.new = function(class: string)
+	local item = newInstance(class)
+	if class == "Sound" then
+		table.insert(made, item)
+	end
+	return item
+end
+local function listen() -- once per step
+	table.insert(ears, { client.camera.CFrame:GetComponents() })
+	for i = #made, 1, -1 do
+		local item = made[i]
+		if item.Playing then
+			local region = item.PlaybackRegion
+			table.insert(sounds, { item = item, name = item.Name, start = now, region = { region.Min, region.Max }, speed = item.PlaybackSpeed,
+				near = item.RollOffMinDistance, far = item.RollOffMaxDistance, volumes = {}, places = {} })
+			table.remove(made, i)
+		end
+	end
+	for _, sound in sounds do
+		local parent = not sound.isOver and sound.item.Parent
+		if parent and sound.item.Playing then
+			local at = parent.Position -- a part, or an attachment of the terrain, which stands at the origin
+			table.insert(sound.volumes, sound.item.Volume)
+			table.insert(sound.places, { at.X, at.Y, at.Z })
+		else
+			sound.isOver = true
+		end
+	end
 end
 
--- Enemies: what the server does to them (locked, then thrown by the passing wave), as one stiff block ------------------------
-local enemies = {}
-for _, place in { { 14, 62 }, { 28, 12 } } do -- studs, degrees around the fighter (0 = in front of him, + = his left)
-	local way = CFrame.Angles(0, math.rad(place[2]), 0).LookVector
-	table.insert(enemies, { way = way, at = way * place[1] + Vector3.new(0, FEET, 0), speed = Vector3.zero, tilt = 0, distance = place[1], isThrown = false })
+-- The player's own hands and body --------------------------------------------------------------------------------------------
+local function way(degrees: number): Vector3
+	return CFrame.Angles(0, math.rad(degrees), 0).LookVector
 end
-local function stepEnemy(enemy, t: number, dt: number)
-	if not enemy.isThrown then
-		if t <= Timeline.SHOCK or Timeline.shock(t) * Config.Aura.Radius < enemy.distance then
-			return
+local function around(a: number, b: number): number -- the shortest way, in radians
+	return (b - a + math.pi) % (2 * math.pi) - math.pi
+end
+-- One step of a humanoid. at: { CFrame, velocity }. What is asked is reached in a few hundredths of a second.
+local function walk(at, hands, dt: number)
+	local frame, velocity = at.frame, at.velocity
+	local goal = way(hands.heading) * hands.speed
+	local position = frame.Position + velocity * dt
+	local isHigh = position.Y > FEET + 1e-3
+	velocity += (goal - velocity * FLAT) * (1 - math.exp(-dt / (if isHigh then 0.15 else 0.06)))
+	velocity -= Vector3.new(0, GRAVITY * dt, 0)
+	if position.Y <= FEET + 1e-3 then
+		position, velocity = Vector3.new(position.X, FEET, position.Z), velocity * FLAT
+		if hands.jumps then
+			velocity += Vector3.new(0, JUMP, 0)
 		end
-		enemy.isThrown = true
-		enemy.speed = enemy.way * Config.Aura.Knockback + Vector3.new(0, Config.Aura.Lift, 0)
 	end
-	enemy.speed -= Vector3.new(0, GRAVITY * dt, 0)
-	enemy.at += enemy.speed * dt
-	enemy.tilt = math.min(enemy.tilt + Config.Ragdoll.Tumble * dt, math.pi / 2)
-	local low = 0.5 + (FEET - 0.5) * math.cos(enemy.tilt)
-	if enemy.at.Y < low then
-		enemy.at = Vector3.new(enemy.at.X, low, enemy.at.Z)
-		enemy.speed = Vector3.new(enemy.speed.X, 0, enemy.speed.Z) * math.exp(-4 * dt)
+	local facing = math.atan2(-frame.LookVector.X, -frame.LookVector.Z)
+	local wanted = if hands.faces then 0 elseif hands.speed > 0.5 then math.rad(hands.heading) else facing
+	facing += math.clamp(around(facing, wanted) * (1 - math.exp(-dt / 0.07)), -11 * dt, 11 * dt)
+	at.frame, at.velocity = CFrame.new(position) * CFrame.Angles(0, facing, 0), velocity
+	return position.Y - FEET
+end
+
+local function ownCamera(t: number) -- the default one of Roblox: it looks 1.5 studs above the root part of an R15 body, plus CameraOffset
+	local yaw, pitch, zoom = story.view(t)
+	local focus = root.Position + Vector3.new(0, 1.5, 0) + humanoid.CameraOffset
+	local turned = CFrame.fromOrientation(math.rad(pitch), math.rad(yaw), 0)
+	client.focus = CFrame.new(focus)
+	client.look = CFrame.new(focus - turned.LookVector * zoom) * turned
+end
+
+-- Dolls: avatars as one stiff block -----------------------------------------------------------------------------------------
+local dolls = {} -- { at, speed, tilt (radians, backwards), swing, out: where it is pushed to, down: seconds on the ground }
+local function addDoll(at: Vector3, out_: Vector3)
+	local model = Client.make("Model", "Doll", client.workspace)
+	local middle = Client.make("Part", "HumanoidRootPart", model)
+	table.insert(client.tagged, model)
+	local doll = { model = model, middle = middle, at = at, out = out_, speed = Vector3.zero, tilt = 0, swing = 0, isThrown = false, down = 0 }
+	table.insert(dolls, doll)
+	return doll
+end
+local function throw(doll, out_: Vector3, flat: number, lift: number, seconds: number)
+	doll.out, doll.isThrown, doll.down = out_, true, seconds
+	doll.speed = out_ * flat + Vector3.new(0, lift, 0)
+end
+local function stepDoll(doll, dt: number)
+	local isLying = doll.isThrown and doll.down > 0
+	if doll.isThrown then
+		doll.down -= dt
+		doll.tilt = if isLying then math.min(doll.tilt + Config.Ragdoll.Tumble * 1.6 * dt, math.pi / 2) else doll.tilt - 5 * dt
+		if doll.tilt <= 0 then
+			doll.tilt, doll.swing, doll.isThrown = 0, 0, false
+		end
+	else -- rocks back at each blow
+		doll.swing += (-190 * doll.tilt - 17 * doll.swing) * dt
+		doll.tilt += doll.swing * dt
+	end
+	doll.speed -= Vector3.new(0, GRAVITY * dt, 0)
+	doll.at += doll.speed * dt
+	local low = 0.5 + (FEET - 0.5) * math.cos(doll.tilt)
+	if doll.at.Y < low then
+		doll.at = Vector3.new(doll.at.X, low, doll.at.Z)
+		doll.speed = doll.speed * FLAT * math.exp(-9 * dt)
+	end
+	doll.middle.CFrame = CFrame.new(doll.at)
+end
+
+-- The transformation: they are locked by the aura, then thrown by the passing wave.
+local waiting = {}
+for _, place in story.locked or {} do
+	local out_ = way(place[2])
+	table.insert(waiting, { doll = addDoll(out_ * place[1] + Vector3.new(0, FEET, 0), out_), distance = place[1] })
+end
+local function passWave(t: number)
+	for i = #waiting, 1, -1 do
+		if t > Timeline.SHOCK and Timeline.shock(t) * Config.Aura.Radius >= waiting[i].distance then
+			throw(waiting[i].doll, waiting[i].doll.out, Config.Aura.Knockback, Config.Aura.Lift, 99)
+			table.remove(waiting, i)
+		end
+	end
+end
+
+-- The demo: they stand where he will be when he starts to hit, which is found by walking there once without anybody looking.
+local path = {} -- for the posts
+if story.dummies then
+	local ghost = { frame = CFrame.new(0, FEET, 0), velocity = Vector3.zero }
+	for i = 0, math.floor(story.fightAt * 60) do
+		walk(ghost, story.hands(i / 60), 1 / 60)
+		if (ghost.frame.Position - (path[#path] or Vector3.new(0, 99, 0))).Magnitude > 2 then
+			table.insert(path, ghost.frame.Position)
+		end
+	end
+	local place = CFrame.new(ghost.frame.Position) * CFrame.Angles(0, math.rad(story.aim), 0)
+	for _, spot in story.dummies do
+		addDoll(place * Vector3.new(spot[2], 0, -spot[1]), place.LookVector)
+	end
+	for i = 1, 40 do
+		table.insert(path, place * Vector3.new(0, 0, -2 * i))
+	end
+end
+
+-- The server: the answers to the clicks ----------------------------------------------------------------------------------------
+local LAG = setting("PING", 0.03) / 2
+local mail, read = {}, 0 -- what is on its way
+local function post(what: () -> ())
+	table.insert(mail, { at = client.now + LAG, what = what })
+end
+local series = { index = 0, ready = -math.huge, blow = nil, start = 0, isKept = false }
+local function begin(start: number)
+	local hits = Config.Strike.Hits
+	series.index = if start > series.ready + Config.Strike.Window then 1 else series.index % #hits + 1
+	local index, hit = series.index, hits[series.index]
+	series.start, series.blow, series.isKept = start, start + hit.At, false
+	series.ready = start + hit.Length + (if index == #hits then Config.Strike.Rest else 0)
+	post(function()
+		character:SetAttribute(Config.Attributes.StrikeIndex, index)
+		character:SetAttribute(Config.Attributes.StrikeStart, start)
+	end)
+end
+local function blow(index: number)
+	local hit, frame = Config.Strike.Hits[index], root.CFrame
+	local speed = math.max(root.AssemblyLinearVelocity:Dot(frame.LookVector), 0)
+	for _, doll in dolls do
+		local place = frame:PointToObjectSpace(doll.at)
+		if -place.Z > 0 and -place.Z < hit.Box.Z + math.min(speed * Config.Strike.Lead, Config.Strike.MaxLead) and math.abs(place.X) < hit.Box.X / 2 then
+			local out_ = ((doll.at - frame.Position) * FLAT).Unit
+			local at = doll.at - out_
+			local ahead = (frame.LookVector * 25 + out_).Unit -- they stay in front of him
+			post(function()
+				Client.fire(client.shared.Remotes.Impact, "OnClientEvent", player.UserId, index, at, doll.model)
+				doll.out = ahead
+				if hit.Throw then
+					throw(doll, ahead, hit.Throw, hit.Lift, hit.RagdollTime)
+				else -- kept at arm's length: further when he comes running
+					doll.speed = ahead * (12 + 0.36 * 9 * speed)
+					doll.swing = 6
+				end
+			end)
+		end
+	end
+end
+local function serve()
+	while client.requests[read + 1] do
+		read += 1
+		assert(client.requests[read][1] == "Strike", "unexpected request")
+		post(function()
+			if client.now >= series.ready then
+				begin(client.now)
+			elseif client.now >= series.ready - Config.Strike.Buffer then
+				series.isKept = true
+			end
+		end)
+	end
+	if series.isKept and client.now >= series.ready then
+		begin(client.now)
+	end
+	if series.blow and client.now >= series.blow then
+		series.blow = nil
+		blow(series.index)
+	end
+	for i = #mail, 1, -1 do
+		if mail[i].at <= client.now then
+			table.remove(mail, i).what()
+		end
 	end
 end
 
@@ -110,13 +292,13 @@ local function boxes()
 	end
 	return all
 end
-local doll = boxes() -- standing at the origin, for the enemies
+local shape = boxes() -- standing at the origin, for the dolls
 local frames = {}
 local function write(t: number)
 	local frame = world.dump()
 	frame.label = string.format("%.2f", t)
 	frame.camera, frame.fov = { client.camera.CFrame:GetComponents() }, client.camera.FieldOfView
-	frame.bones, frame.clear, frame.seen, frame.at = {}, {}, false, { 0, 0, 0 }
+	frame.bones, frame.clear, frame.seen, frame.at = {}, {}, false, { root.Position.X, 0, root.Position.Z }
 	if body then
 		frame.bones, frame.seen = Body.matrices(body.model, info), body.present
 		for _, part in body.parts do
@@ -130,48 +312,101 @@ local function write(t: number)
 	if character.UpperTorso.LocalTransparencyModifier < 1 then
 		frame.boxes = boxes()
 	end
-	frame.enemies = {}
-	for i, enemy in enemies do
-		local turn = CFrame.fromAxisAngle(Vector3.yAxis:Cross(enemy.way), enemy.tilt) * CFrame.lookAt(Vector3.zero, -enemy.way)
-		frame.enemies[i] = rows(CFrame.new(enemy.at) * turn * CFrame.new(0, -FEET, 0))
+	frame.dolls = {}
+	for i, doll in dolls do
+		local turn = CFrame.fromAxisAngle(Vector3.yAxis:Cross(doll.out), doll.tilt) * CFrame.lookAt(Vector3.zero, -doll.out)
+		frame.dolls[i] = rows(CFrame.new(doll.at) * turn * CFrame.new(0, -FEET, 0))
+	end
+	for _, caption in story.captions do
+		local fade = math.min((t - caption[1]) / 0.15, (caption[2] - t) / 0.15, 1)
+		if fade > 0 then
+			frame.caption = { caption[3], fade }
+		end
 	end
 	table.insert(frames, frame)
 end
 
-ownCamera()
-client.module("Controller").start()
-for _ = 1, 10 do
-	client.frame(1 / 60)
-end
+-- The film ------------------------------------------------------------------------------------------------------------------
 local steps = math.ceil(60 / fps) -- the game runs at 60 frames per second or more, whatever the film shows
 local dt = 1 / (fps * steps)
-local start = client.now + dt
-client.player:SetAttribute(Config.Attributes.Start, start)
-client.player:SetAttribute(Config.Attributes.State, "Transforming")
-local sound
-for i = 0, (math.floor(to * fps + 0.5) - 1) * steps do
-	local t = i * dt
-	if t >= Timeline.DURATION then
-		client.player:SetAttribute(Config.Attributes.State, "Transformed")
+local first = -math.ceil(story.before / dt)
+now = first * dt
+if story.age > 0 then
+	player:SetAttribute(Config.Attributes.Start, client.now + dt - story.age)
+	player:SetAttribute(Config.Attributes.State, "Transformed")
+end
+ownCamera(now)
+client.module("Controller").start()
+client.module("Input").start()
+local at = { frame = root.CFrame, velocity = Vector3.zero }
+local height = 0
+client.run.PreSimulation:Connect(function(step) -- the physics, after everything that the scripts do just before them
+	at.frame, at.velocity = root.CFrame, root.AssemblyLinearVelocity
+	height = walk(at, story.hands(now), step)
+	root.CFrame, root.AssemblyLinearVelocity = at.frame, at.velocity
+end)
+local button
+for i = first, math.floor(to * fps + 0.5) * steps - steps do
+	now = i * dt
+	local age = story.age + now
+	if story.age == 0 and i == 0 then
+		player:SetAttribute(Config.Attributes.Start, client.now + dt)
+		player:SetAttribute(Config.Attributes.State, "Transforming")
+	elseif age >= Timeline.DURATION then
+		player:SetAttribute(Config.Attributes.State, "Transformed")
 	end
-	ownCamera()
+	local hands = story.hands(now)
+	humanoid.MoveDirection = way(hands.heading) * hands.speed / humanoid.WalkSpeed
+	humanoid.AutoRotate = not hands.faces
+	humanoid:ChangeState(if height > 0.3 then Enum.HumanoidStateType.Freefall else Enum.HumanoidStateType.Running)
+	client.ground = height < 0.7 -- seen from under the feet
+	if hands.clicks and not button then
+		button = client.press("MouseButton1")
+	elseif button and not hands.clicks then
+		client.release(button)
+		button = nil
+	end
+	ownCamera(now)
+	stand.HumanoidRootPart.CFrame = root.CFrame
+	world.root.CFrame, world.root.AssemblyLinearVelocity = root.CFrame, root.AssemblyLinearVelocity
+	look()
 	client.frame(dt)
 	Body.run.PreSimulation:Fire(dt)
 	world.step(dt)
 	world.heartbeat(dt)
-	for _, enemy in enemies do
-		stepEnemy(enemy, t, dt)
+	serve()
+	passWave(now)
+	for _, doll in dolls do
+		stepDoll(doll, dt)
 	end
-	local playing = root:FindFirstChild("TransformationSound")
-	if playing and not sound then
-		sound = t - playing.TimePosition
-	end
-	if i % steps == 0 and t >= from - 1e-6 then
-		write(t)
+	listen()
+	if i % steps == 0 and now >= from - 1e-6 then
+		write(now)
 	end
 end
 local warnings = table.concat({ table.concat(Body.warnings, "\n"), table.concat(world.warnings, "\n"), table.concat(client.warnings, "\n") }, "\n")
 -- View.luau goes on without a part that broke: a film without its effects or its body would be a lie.
 assert(process.env.ANYWAY or not string.find(warnings, "Erreur (", 1, true), warnings)
-fs.writeFile(out, serde.encode("json", { fps = fps, sound = sound, doll = doll, frames = frames }))
-print(`{#frames} frames, sound at {sound} s`, (warnings:gsub("^%s+", "")))
+
+local heard = {}
+for _, sound in sounds do
+	sound.item, sound.isOver = nil, nil
+	print(string.format("sound %7.3f s  %-20s region %6.2f-%5.2f  volume %.2f  speed %.3f  %d steps", sound.start, sound.name, sound.region[1], sound.region[2], sound.volumes[1] or 0, sound.speed, #sound.volumes))
+	table.insert(heard, sound)
+end
+local posts = {}
+for i = 1, #path, 7 do -- along his way, on both sides
+	local ahead = ((path[math.min(i + 1, #path)] - path[math.max(i - 1, 1)]) * FLAT).Unit
+	for _, side in { -1, 1 } do
+		local place = path[i] + ahead:Cross(Vector3.yAxis) * side * (17 + 3 * (i % 2))
+		local isFree = true
+		for _, point in path do
+			isFree = isFree and ((point - place) * FLAT).Magnitude > 14
+		end
+		if isFree then
+			table.insert(posts, { place.X, place.Z })
+		end
+	end
+end
+fs.writeFile(out, serde.encode("json", { fps = fps, from = from, to = to, doll = shape, posts = posts, frames = frames, sound = { first = first * dt, step = dt, ears = ears, list = heard } }))
+print(`{#frames} frames, {#heard} sounds`, (warnings:gsub("^%s+", "")))

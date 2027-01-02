@@ -1,6 +1,7 @@
 --!strict
 -- The transformation gauge: a strip of ink with a seal that carries the key, filled from deep red to gold. On touch
--- screens it moves to the top and a round button with a fist appears above the jump button. Only UI objects, no image.
+-- screens it moves to the top and a round button with a fist appears above the jump button; once transformed, a second
+-- one, to hit, beside it. Only UI objects, no image.
 -- Sizes are in pixels of a 720p window; UIScale adapts them. The screen insets keep it clear of notches and top bar.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -17,7 +18,7 @@ local Hud = {}
 Hud.__index = Hud
 
 type Mode = "Filling" | "Ready" | "Transforming" | "Transformed"
-type Look = { mode: Mode, gauge: number, t: number, key: string }
+type Look = { mode: Mode, gauge: number, t: number, key: string, hit: number? } -- hit: start of the last one
 type Parts = {
 	gui: ScreenGui,
 	panel: Frame,
@@ -37,6 +38,9 @@ type Parts = {
 	buttonScale: UIScale,
 	buttonLevel: UIGradient,
 	buttonHalo: UIStroke,
+	strike: TextButton,
+	strikeScale: UIScale,
+	strikeHalo: UIStroke,
 	toast: Frame,
 	toastText: TextLabel,
 	toastBits: { { item: any, property: string, rest: number } },
@@ -48,7 +52,13 @@ type Fields = {
 	clock: number,
 	level: number,
 	toastAge: number,
+	toastTime: number,
 	layout: string,
+	isTouch: boolean,
+	strikeSize: number,
+	strikeShown: number, -- 0..1
+	strikeAge: number, -- seconds since the button was pressed, or since the last hit
+	hit: number?,
 }
 export type Hud = typeof(setmetatable({} :: Fields, Hud))
 
@@ -60,6 +70,7 @@ local WIDTH, HEIGHT = 440, 58
 local BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT = 64, 29, 366, 16
 local HOTBAR = 86 -- pixels kept free at the bottom for the inventory bar
 local TOAST_TIME = 2.8
+local HINT_TIME, HINT_DELAY = 5, 0.8 -- how to hit: shown that long, that long after the shockwave
 local PULSE = 0.8 -- per second: slow, never a flash
 
 -- Text --------------------------------------------------------------------------------------------------------------------
@@ -328,9 +339,9 @@ local function buildPanel(gui: ScreenGui): (Frame, UIScale)
 	return panel, scale
 end
 
-local function buildButton(gui: ScreenGui): (TextButton, UIScale, UIGradient, UIStroke)
+local function buildButton(gui: ScreenGui, name: string): (TextButton, UIScale, UIGradient, UIStroke)
 	local button = make("TextButton", gui, {
-		Name = "TransformButton",
+		Name = name,
 		AnchorPoint = Vector2.new(0.5, 0.5),
 		Size = UDim2.fromOffset(66, 66),
 		BackgroundColor3 = Color3.new(1, 1, 1),
@@ -357,9 +368,25 @@ local function buildButton(gui: ScreenGui): (TextButton, UIScale, UIGradient, UI
 		BackgroundTransparency = 1,
 	})
 	round(outer, UDim.new(1, 0))
-	local halo = stroke(outer, GOLD, 3, 1)
-	fist(button, 34, PALE)
-	return button, scale, level, halo
+	return button, scale, level, stroke(outer, GOLD, 3, 1)
+end
+
+-- A fist that flies to the right, on the red of a full gauge.
+local function buildStrike(gui: ScreenGui): (TextButton, UIScale, UIStroke)
+	local button, scale, paint, halo = buildButton(gui, "StrikeButton")
+	paint.Color = colors(0, DEEP, 0.5, RED, 1, FLAME)
+	for i, streak in { { 9, 14 }, { 5, 18 }, { 10, 12 } } do -- left end, length
+		local line = make("Frame", button, {
+			Name = "Streak",
+			Position = UDim2.fromOffset(streak[1], 14 + i * 8.5),
+			Size = UDim2.fromOffset(streak[2], 3),
+			BackgroundColor3 = PALE,
+		})
+		round(line, UDim.new(1, 0))
+		make("UIGradient", line, { Transparency = clear(0, 1, 1, 0) })
+	end
+	fist(button, 34, PALE).Position = UDim2.new(0.5, 8, 0.5, 0)
+	return button, scale, halo
 end
 
 local function buildToast(panel: Frame): (Frame, TextLabel, { { item: any, property: string, rest: number } })
@@ -390,7 +417,8 @@ local function buildToast(panel: Frame): (Frame, TextLabel, { { item: any, prope
 	}
 end
 
-function Hud.new(parent: Instance, onPress: () -> boolean): Hud
+-- onPress: the transformation is asked for; onStrike: a finger is on the button that hits, until this input ends.
+function Hud.new(parent: Instance, onPress: () -> boolean, onStrike: ((InputObject) -> boolean)?): Hud
 	local gui = make("ScreenGui", nil, {
 		Name = "TransformationHud",
 		ResetOnSpawn = false,
@@ -406,16 +434,18 @@ function Hud.new(parent: Instance, onPress: () -> boolean): Hud
 	local value = text(panel, "Value", 19, GOLD, Enum.TextXAlignment.Right)
 	value.Position, value.Size, value.ZIndex = UDim2.fromOffset(BAR_X + BAR_WIDTH - 126, 3), UDim2.fromOffset(116, 22), 5
 	local toast, toastText, toastBits = buildToast(panel)
-	local button, buttonScale, buttonLevel, buttonHalo = buildButton(gui)
+	local button, buttonScale, buttonLevel, buttonHalo = buildButton(gui, "TransformButton")
+	fist(button, 34, PALE)
 	button.Activated:Connect(function()
 		onPress()
 	end)
-	gui.Parent = parent
-	return setmetatable({
+	local strike, strikeScale, strikeHalo = buildStrike(gui)
+	local self: Hud = setmetatable({
 		parts = {
 			gui = gui, panel = panel, scale = scale, label = label, value = value, ghost = ghost, fill = fill,
 			edge = edge, shine = shine, halo = halo, seal = seal, sealGlow = sealGlow, key = key, sealFist = sealFist,
 			button = button, buttonScale = buttonScale, buttonLevel = buttonLevel, buttonHalo = buttonHalo,
+			strike = strike, strikeScale = strikeScale, strikeHalo = strikeHalo,
 			toast = toast, toastText = toastText, toastBits = toastBits,
 		},
 		fill = 0,
@@ -423,8 +453,25 @@ function Hud.new(parent: Instance, onPress: () -> boolean): Hud
 		clock = 0,
 		level = -1,
 		toastAge = math.huge,
+		toastTime = TOAST_TIME,
 		layout = "",
+		isTouch = false,
+		strikeSize = 1,
+		strikeShown = 0,
+		strikeAge = math.huge,
+		hit = nil :: number?,
 	} :: Fields, Hud)
+	strike.InputBegan:Connect(function(input: InputObject)
+		local isPress = input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1
+		if isPress and input.UserInputState == Enum.UserInputState.Begin then -- not a finger that slides over it
+			self.strikeAge = 0
+			if onStrike then
+				onStrike(input)
+			end
+		end
+	end)
+	gui.Parent = parent
+	return self
 end
 
 -- Layout --------------------------------------------------------------------------------------------------------------------
@@ -435,7 +482,7 @@ function Hud.Layout(self: Hud, screen: Vector2, isTouch: boolean)
 	if name == self.layout or screen.X < 1 or screen.Y < 1 then
 		return
 	end
-	self.layout = name
+	self.layout, self.isTouch = name, isTouch
 	local parts = self.parts
 	local isSmall = math.min(screen.X, screen.Y) <= 500
 	local fit = math.min(screen.X / 1280, screen.Y / 720)
@@ -448,7 +495,10 @@ function Hud.Layout(self: Hud, screen: Vector2, isTouch: boolean)
 		local centre = Vector2.new(-(jump * 1.5 - 10) + jump / 2, if isSmall then -90 + jump / 2 else -210 + jump / 2)
 		local size = if isSmall then 58 else 76
 		parts.buttonScale.Scale = size / 66
-		parts.button.Position = UDim2.new(1, centre.X, 1, centre.Y - jump / 2 - size / 2 - 16)
+		parts.button.Position = UDim2.new(1, centre.X, 1, centre.Y - jump / 2 - size / 2 - 20)
+		local beside = if isSmall then Vector2.new(-62, -50) else Vector2.new(-122, -20) -- clear of both, and of the inventory bar
+		self.strikeSize = (if isSmall then 66 else 96) / 66
+		parts.strike.Position = UDim2.new(1, centre.X + beside.X, 1, centre.Y + beside.Y)
 		parts.toast.AnchorPoint = Vector2.new(0.5, 0)
 		parts.toast.Position = UDim2.new(0.5, 0, 1, 10)
 	else
@@ -487,15 +537,27 @@ local function stepToast(self: Hud, dt: number)
 	local parts = self.parts
 	self.toastAge += dt
 	local age = self.toastAge
-	if age > TOAST_TIME then
+	if age > self.toastTime then
 		parts.toast.Visible = false
 		return
 	end
-	local solid = math.clamp(age / 0.15, 0, 1) * math.clamp((TOAST_TIME - age) / 0.45, 0, 1)
+	local solid = math.clamp(age / 0.15, 0, 1) * math.clamp((self.toastTime - age) / 0.45, 0, 1)
 	for _, bit in parts.toastBits do
 		bit.item[bit.property] = 1 - (1 - bit.rest) * solid
 	end
 	parts.toast.Visible = true
+end
+
+-- The button that hits: there on touch screens as long as he is transformed; it gives way at each hit.
+local function stepStrike(self: Hud, dt: number, look: Look)
+	local parts = self.parts
+	self.strikeAge = if look.hit ~= self.hit then 0 else self.strikeAge + dt
+	self.hit = look.hit
+	self.strikeShown = if self.isTouch and look.mode == "Transformed" then approach(self.strikeShown, 1, 12, dt) else 0
+	parts.strike.Visible = self.strikeShown > 0
+	local press = math.clamp(1 - self.strikeAge / 0.25, 0, 1)
+	parts.strikeScale.Scale = self.strikeSize * (0.6 + 0.4 * self.strikeShown) * (1 - 0.12 * press)
+	parts.strikeHalo.Transparency = 1 - 0.75 * press
 end
 
 function Hud.Update(self: Hud, dt: number, look: Look)
@@ -530,14 +592,16 @@ function Hud.Update(self: Hud, dt: number, look: Look)
 		self.level = level
 		parts.buttonLevel.Color = levelColors(level)
 	end
+	stepStrike(self, dt, look)
 	stepToast(self, dt)
 end
 
 -- A short message above the bar; a new one takes the place of the old one.
-function Hud.Notice(self: Hud, message: string)
+function Hud.Notice(self: Hud, message: string, seconds: number?)
 	local parts = self.parts
 	parts.toastText.Text = message
-	self.toastAge = if self.toastAge < TOAST_TIME - 0.5 then 0.15 else 0
+	self.toastAge = if self.toastAge < self.toastTime - 0.5 then 0.15 else 0
+	self.toastTime = seconds or TOAST_TIME
 end
 
 function Hud.Destroy(self: Hud)
@@ -554,7 +618,20 @@ local KEY_NAMES = { -- the others are shown under their own name
 	[Enum.KeyCode.DPadRight] = "CROIX DROITE",
 	[Enum.KeyCode.ButtonL3] = "L3",
 	[Enum.KeyCode.ButtonR3] = "R3",
+	[Enum.KeyCode.ButtonL1] = "L1",
+	[Enum.KeyCode.ButtonR1] = "R1",
+	[Enum.KeyCode.ButtonL2] = "L2",
+	[Enum.KeyCode.ButtonR2] = "R2",
 }
+
+function Hud.hintText(input: Enum.PreferredInput): string
+	if input == Enum.PreferredInput.Touch then
+		return "Touche l'écran : frapper"
+	elseif input == Enum.PreferredInput.Gamepad then
+		return ("%s : frapper"):format(KEY_NAMES[Config.Keys.GamepadStrike] or Config.Keys.GamepadStrike.Name)
+	end
+	return "Clic gauche : frapper"
+end
 
 local function lookOf(player: Player, key: string): Look
 	local gauge, state, start = player:GetAttribute(names.Gauge), player:GetAttribute(names.State), player:GetAttribute(names.Start)
@@ -566,12 +643,14 @@ local function lookOf(player: Player, key: string): Look
 		mode = "Ready"
 	end
 	local t = if typeof(start) == "number" then Workspace:GetServerTimeNow() - start else 0
-	return { mode = mode, gauge = amount, t = t, key = key }
+	local _, hit = Input.hit()
+	return { mode = mode, gauge = amount, t = t, key = key, hit = hit }
 end
 
 function Hud.start()
 	local player = Players.LocalPlayer
-	local hud = Hud.new(player:WaitForChild("PlayerGui"), Input.request)
+	local hud = Hud.new(player:WaitForChild("PlayerGui"), Input.request, Input.press)
+	local isHinted = false
 	Input.notify = function(message: string)
 		hud:Notice(message)
 	end
@@ -585,7 +664,12 @@ function Hud.start()
 	RunService.PreRender:Connect(function(dt)
 		local input = UserInputService.PreferredInput
 		hud:Layout(hud.parts.gui.AbsoluteSize, UserInputService.TouchEnabled and input == Enum.PreferredInput.Touch)
-		hud:Update(dt, lookOf(player, keyName(input)))
+		local look = lookOf(player, keyName(input))
+		if not isHinted and look.mode == "Transformed" and look.t > Config.Transformation.Duration + HINT_DELAY then
+			isHinted = true -- once: the first time he is transformed
+			hud:Notice(Hud.hintText(input), HINT_TIME)
+		end
+		hud:Update(dt, look)
 	end)
 	local remote = Shared:WaitForChild("Remotes"):WaitForChild(Config.Remotes.Notice)
 	if remote:IsA("RemoteEvent") then
