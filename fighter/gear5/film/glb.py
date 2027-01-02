@@ -34,13 +34,13 @@ for i, n in enumerate(geo.NAMES):
     inv[i, 3, :3] = -geo.JP[n]
 skin = dict(joints=list(range(len(nodes))), inverseBindMatrices=acc(inv.reshape(-1, 16), "MAT4", 5126))
 roots, tris = [0], 0
-for n in list(geo.PARTS) + ["Tete_Rire", "Tete_Choc"]:
+for n in geo.PARTS:
     b = io.BytesIO()
     Image.open(f"{tex}/{n}.png").convert("RGB").save(b, "JPEG", quality=93, subsampling=0)
     imgs.append(dict(bufferView=put(b.getvalue()), mimeType="image/jpeg"))
     texs.append(dict(source=len(imgs) - 1))
     mats.append(dict(name=n, pbrMetallicRoughness=dict(baseColorTexture=dict(index=len(texs) - 1), metallicFactor=0)))
-    g = geo.PARTS[n.split("_")[0]][0]()
+    g = geo.PARTS[n][0]()
     j = np.argsort(-g["W"], 1)[:, :4]
     w = np.take_along_axis(g["W"], j, 1)
     w /= w.sum(1, keepdims=True)
